@@ -23,6 +23,9 @@ cat(paste0("Last Update: ",Sys.time()))
 
 # Development version
 
+-   Prevented 3A/3B/3C monitoring uploads from overwriting NS causes for the same AU and SQUID parameter across uses; displaced comments are retained on NS cause rows.
+-   Added client-confirmed SQUID aliases for nitrite plus nitrate, nitrate, and ammonia. Retained "not enough information" for 3B monitoring records.
+
 -   Addressed NMED review of package:
     -   Updated assessment() to consolidate AU results across designated uses and remove duplicate use/parameter records
     -   Corrected category priority and selection of supporting evidence, including fully supporting nutrient results and low-n exceedances

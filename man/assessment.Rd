@@ -105,7 +105,9 @@ to N by NS cause records. X means nothing is assessable; there is no separate
 NA report.
 3A/3B/3C parameter records are in Assess_Upload_Report_3C3B (the existing
 output name is retained), with 3A/3B suppressed
-for uses having any assessable parameter. All uploads retain
+for uses having any assessable parameter. Monitoring rows matching an NS
+cause's AU and SQUID parameter are omitted across all uses; their comments
+are appended to each matching NS cause's PARAM_COMMENT. All uploads retain
 the 46 template columns. STATE_IR_CAT_CODE is left blank for manual entry.
 }
 \description{
@@ -190,6 +192,8 @@ Additional export aliases follow parameter names observed in the client's
 2026-2028 EPA-approved integrated-list workbook: dissolved metals with
 supporting assessment fractions, Mercury, Total, Cyanide, Total
 Recoverable, Total Dissolved Solids (TDS), and Polychlorinated Biphenyls (PCBs).
+Client-confirmed nitrogen aliases are Nitrate/Nitrite (Nitrite + Nitrate As N),
+Nitrate as N, and Nitrogen, Ammonia.
 The historical workbook is an AU summary, not an exhaustive SQUID catalog;
 unrecognized parameters retain their analytical names. Historical listings
 do not supply current categories, delisting decisions, adjusted gross-alpha
@@ -202,7 +206,8 @@ criterion type, fraction, available LTD years/indicators, and nutrient
 enrichment indicators. ASSESSMENT_RATIONALE is identical on every upload
 row for an AU, ordered as impairments, 3C, then delistings/full-support
 exceptions. PARAM_COMMENT contains only the corresponding parameter
-statement. Ordinary full support is omitted from the rationale; set
+statement, plus any monitoring comments displaced by an NS cause for the
+same AU and SQUID parameter. Ordinary full support is omitted from the rationale; set
 ROD_Include to TRUE on a verified row to describe new or outside data.
 No previous-cycle listing history is inferred. Explicit verified 4A
 categories are supported; ambiguous internal \verb{4 or 5} still exports as 5A.

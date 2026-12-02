@@ -221,6 +221,9 @@ assessment_delisting_reasons <- function() {
     base %in% c("plant nutrients", "nutrients") ~ "Nutrients",
     base %in% c("total phosphorus", "phosphorus, total", "phosphorus", "phosphorus as p") ~
       "Phosphorus, Total",
+    base == "nitrogen, nitrite (no2) + nitrate (no3) as n" ~ "Nitrate/Nitrite (Nitrite + Nitrate As N)",
+    base == "nitrogen, nitrate (no3) as n" ~ "Nitrate as N",
+    base == "nitrogen, ammonia as n" ~ "Nitrogen, Ammonia",
     base == "aluminum, dissolved" |
       (base == "aluminum" & fraction == "dissolved") ~
       "Aluminum, Dissolved",
@@ -306,6 +309,24 @@ assessment_delisting_reasons <- function() {
       dplyr::mutate(USE_ATTAINMENT_CODE = dplyr::if_else(USE_ATTAINMENT_CODE == "N", "F", USE_ATTAINMENT_CODE)))
   ns <- parameters %>% dplyr::filter(is_cause) %>% dplyr::mutate(DELISTING_REASON = NA_character_)
   monitoring <- parameters %>% dplyr::filter(is_monitoring)
+
+  # SQUID shares each AU/parameter record across uses. A later monitoring
+  # upload must not replace an NS cause for another use of that parameter.
+  cause_keys <- c("ASSESSMENT_UNIT_ID", "PARAM_NAME")
+  displaced <- monitoring %>% dplyr::semi_join(ns, by = cause_keys)
+  combine_comments <- function(x) {
+    x <- unique(x[!is.na(x) & nzchar(trimws(x))])
+    if (length(x)) paste(x, collapse = " ") else NA_character_
+  }
+  comments <- displaced %>%
+    dplyr::group_by(dplyr::across(dplyr::all_of(cause_keys))) %>%
+    dplyr::summarise(.monitoring_comment = combine_comments(sort(PARAM_COMMENT)), .groups = "drop")
+  ns <- ns %>% dplyr::left_join(comments, by = cause_keys) %>%
+    dplyr::mutate(PARAM_COMMENT = vapply(seq_len(dplyr::n()), function(i) {
+      if (is.na(.monitoring_comment[i])) PARAM_COMMENT[i]
+      else combine_comments(c(PARAM_COMMENT[i], .monitoring_comment[i]))
+    }, character(1))) %>% dplyr::select(-.monitoring_comment)
+  monitoring <- monitoring %>% dplyr::anti_join(ns, by = cause_keys)
 
   format_upload <- function(df) {
     df <- df %>%

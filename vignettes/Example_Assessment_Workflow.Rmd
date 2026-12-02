@@ -297,7 +297,7 @@ df_Turbidity_ALU_Indiv_Res <- Turbidity_ALU_list$Turbidity_ALU_Indiv_Res # inter
 
 # Assessment
 
-The assessment is the culmination of all the water quality analyses and utilizes the logic from the [SWQS](https://www.env.nm.gov/surface-water-quality/wqs/) and [CALM](https://www.env.nm.gov/surface-water-quality/calm/) documents. The `NMwateR::assessment()` function produces a list of four dataframes. First, the indiviual results dataframe contains IR categories assigned to each AU/DU/parameter combination. The DU results dataframe assigns IR categories to each AU/DU combination based on the individual results. The AU results dataframe assigns IR categories to each AU based on the DUs that were assessed. Lastly, the upload report is for NMED to upload into SQUID to be transferred to ATTAINS.
+The assessment combines all water quality analyses using the [SWQS](https://www.env.nm.gov/surface-water-quality/wqs/) and [CALM](https://www.env.nm.gov/surface-water-quality/calm/) logic. `NMwateR::assessment()` returns seven dataframes: `Assess_Indiv_Res`, `Assess_DU_Res`, `Assess_AU_Res`, the combined `Assess_Upload_Report`, and separate `Assess_Upload_Report_FS`, `Assess_Upload_Report_NS`, and `Assess_Upload_Report_3C3B` reports. `Assess_DU_Res` retains the use/parameter records to review during assessment verification (AV); `Assess_AU_Res` has one summary per AU. FS includes initial F/X use records; there is no separate `_NA` report. The monitoring report includes 3A, 3B, and 3C records.
 
 ```{r assessment}
 assessment_list <- assessment(Conventionals_ALU_table = df_Conv_ALU
@@ -315,10 +315,40 @@ assessment_list <- assessment(Conventionals_ALU_table = df_Conv_ALU
                        , Toxics_IRR_table = df_Toxics_IRR
                        , Toxics_LW_table = df_Toxics_LW
                        , Toxics_WH_table = df_Toxics_WH
-                       , Turbidity_ALU_table = df_Turbidity_ALU)
+                       , Turbidity_ALU_table = df_Turbidity_ALU
+                       , Criteria_table = df_Criteria
+                       , Cycle = 2028)
 
 df_Assess_Indiv_Res <- assessment_list$Assess_Indiv_Res # Individual results
 df_Assess_DU_Res <- assessment_list$Assess_DU_Res # DU results
 df_Assess_AU_Res <- assessment_list$Assess_AU_Res # AU results
 df_Assess_Upload_Report <- assessment_list$Assess_Upload_Report # SQUID upload report
+df_Assess_Upload_Report_FS <- assessment_list$Assess_Upload_Report_FS
+df_Assess_Upload_Report_NS <- assessment_list$Assess_Upload_Report_NS
+df_Assess_Upload_Report_3C3B <- assessment_list$Assess_Upload_Report_3C3B
+```
+
+Export the returned tables by name so the export step follows the current output list. Empty reports retain their column headers. The companion `scripts/Test_Workflow.R` contains the same export and post-AV steps.
+
+```{r export_assessment}
+export_assessment <- function(results, output_dir) {
+  dir.create(output_dir, recursive = TRUE, showWarnings = FALSE)
+  for (nm in names(results)) {
+    readr::write_csv(results[[nm]], file.path(output_dir, paste0(nm, ".csv")))
+  }
+}
+export_assessment(assessment_list, file.path("outputs", "assessment_initial"))
+```
+
+For AV, review the complete exported `Assess_DU_Res.csv` and edit `Individual_Category` as needed. Keep all intended rows, supporting statistics, and `Original_R_Category` for automatic AV change notes. Add `AV_Notes` for reviewer notes. Supply `DELISTING_REASON` for an explicit delisting; `assessment_delisting_reasons()` lists the reason choices and suggested categories. Use `Delisting_Category` when a different final category is needed or the reason has no default. Retain `ASSESSMENT_FRACTION` unless it needs to be resolved again from criteria, in which case clear it before the rerun.
+
+```{r post_AV}
+# Resolve missing DU values against the project's designated-use data first.
+# Read as text to preserve identifiers and sparsely populated AV fields.
+verified_results <- readr::read_csv(
+  file.path("outputs", "assessment_initial", "Assess_DU_Res.csv"),
+  col_types = readr::cols(.default = readr::col_character()))
+final_assessment <- assessment(Verified_results_table = verified_results,
+                               Criteria_table = df_Criteria, Cycle = 2028)
+export_assessment(final_assessment, file.path("outputs", "assessment_post_AV"))
 ```

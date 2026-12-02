@@ -420,6 +420,60 @@ upload_fixture <- function(categories, names = rep("Temperature, water", length(
                  Individual_Category = categories)
 }
 
+test_that("monitoring cannot overwrite an NS AU/parameter across uses", {
+  input <- upload_fixture(
+    c("5A", "3b", "3b", "3b", "3c", "3b", "3b", "4a"),
+    c(rep("Copper", 4), "Copper, Dissolved", "Copper", "Copper", "Copper"),
+    water_ids = c(rep("NM-2116.A_042", 5), "AU2", "NM-2116.A_042", "NM-2116.A_042"),
+    uses = c("HQColdWAL", "DWS", "IRR", "LW", "WWAL", "DWS", "WH", "ColdWAL"))
+  input$SAMPLE_FRACTION <- c(rep("Dissolved", 6), "Total", "Dissolved")
+  input$PARAM_COMMENT <- c("Cause evidence.", "DWS 3B evidence.", "IRR 3B evidence.",
+    "LW 3B evidence.", "3C evidence.", "Other AU.", "Other fraction.", "Other cause.")
+  result <- assessment(Verified_results_table = input)
+  ns <- result$Assess_Upload_Report_NS
+  monitoring <- result$Assess_Upload_Report_3C3B
+  expect_equal(nrow(ns), 2L)
+  expect_setequal(ns$PARAM_STATE_IR_CAT, c("5A", "4A"))
+  expect_true(all(ns$PARAM_STATUS_NAME == "Cause"))
+  expect_true(all(ns$USE_ATTAINMENT_CODE == "N"))
+  for (comment in input$PARAM_COMMENT[2:5]) {
+    expect_true(all(grepl(comment, ns$PARAM_COMMENT, fixed = TRUE)))
+  }
+  expect_equal(nrow(dplyr::inner_join(ns, monitoring,
+    by = c("ASSESSMENT_UNIT_ID", "PARAM_NAME"), relationship = "many-to-many")), 0L)
+  expect_setequal(monitoring$PARAM_COMMENT, c("Other AU.", "Other fraction."))
+  expect_true(all(monitoring$PARAM_ATTAINMENT_CODE == "not enough information"))
+  expect_true(all(monitoring$PARAM_STATUS_NAME == "Monitored"))
+  expect_true(all(monitoring$USE_ATTAINMENT_CODE == "X"))
+  expect_equal(nrow(result$Assess_DU_Res), nrow(input))
+  expect_equal(result$Assess_Upload_Report,
+    dplyr::bind_rows(result$Assess_Upload_Report_FS, ns, monitoring))
+  expect_equal(assessment(Verified_results_table = input[nrow(input):1, ])$Assess_Upload_Report,
+    result$Assess_Upload_Report)
+  expect_equal(assessment(Verified_results_table = result$Assess_DU_Res)$Assess_Upload_Report,
+    result$Assess_Upload_Report)
+})
+
+test_that("nitrogen characteristics export with the client-specified SQUID names", {
+  analytical <- c("Nitrogen, Nitrite (NO2) + Nitrate (NO3) as N",
+    "Nitrogen, Nitrate (NO3) as N", "Nitrogen, ammonia as N")
+  squid <- c("Nitrate/Nitrite (Nitrite + Nitrate As N)", "Nitrate as N", "Nitrogen, Ammonia")
+  input <- upload_fixture(rep("3b", 3), analytical)
+  input$CHR_UID <- c(1418, 2416, 2414)
+  for (category in c("3b", "3c", "5A")) {
+    input$Individual_Category <- category
+    result <- assessment(Verified_results_table = input)
+    report <- if (category == "5A") result$Assess_Upload_Report_NS else result$Assess_Upload_Report_3C3B
+    expect_setequal(report$PARAM_NAME, squid)
+    expect_setequal(result$Assess_DU_Res$CHARACTERISTIC_NAME, analytical)
+    expect_true(all(report$PARAM_ATTAINMENT_CODE == switch(category,
+      `3b` = "not enough information", `3c` = "meeting criteria", `5A` = "not meeting criteria")))
+  }
+  input$SQUID_PARAM_OVERRIDE <- "Reviewer override"
+  expect_equal(assessment(Verified_results_table = input)$Assess_Upload_Report_NS$PARAM_NAME,
+    "Reviewer override")
+})
+
 test_that("FS initializes every AU/use exactly once as F or X", {
   input <- upload_fixture(c("2", "3b", "5", "3b", "3c"),
                            water_ids = c("AU1", "AU1", "AU2", "AU3", "AU4"))
@@ -754,15 +808,15 @@ test_that("missing evidence never invents years durations or nutrient constituen
   expect_match(statement, "delta DO data unavailable", fixed = TRUE)
 })
 
-test_that("aquatic life uses share one AU statement while keeping use-specific comments", {
+test_that("aquatic life uses share one AU statement and NS retains displaced monitoring comments", {
   input <- dplyr::bind_rows(rod_input("5", "Dissolved oxygen (DO)", "ColdWAL"),
                             rod_input("3c", "Dissolved oxygen (DO)", "WWAL"))
   input$n_Exceed <- c(3, 1)
   result <- assessment(Verified_results_table = input)
   expect_equal(unique(result$Assess_Upload_Report$ASSESSMENT_RATIONALE), "5A for DO - 3/4 excs.")
-  expect_equal(result$Assess_Upload_Report_NS$PARAM_COMMENT, "5A for DO - 3/4 excs.")
-  expect_equal(result$Assess_Upload_Report_3C3B$PARAM_COMMENT, "3C for DO - 1/4 excs.")
-  expect_equal(result$Assess_Upload_Report_3C3B$USE_ATTAINMENT_CODE, "F")
+  expect_equal(result$Assess_Upload_Report_NS$PARAM_COMMENT,
+               "5A for DO - 3/4 excs. 3C for DO - 1/4 excs.")
+  expect_equal(nrow(result$Assess_Upload_Report_3C3B), 0L)
 })
 
 av_fixture <- function(category = "2", parameter = "Temperature, water", use = "ColdWAL") {
