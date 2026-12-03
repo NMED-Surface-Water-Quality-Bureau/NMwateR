@@ -107,7 +107,10 @@ NA report.
 output name is retained), with 3A/3B suppressed
 for uses having any assessable parameter. Monitoring rows matching an NS
 cause's AU and SQUID parameter are omitted across all uses; their comments
-are appended to each matching NS cause's PARAM_COMMENT. All uploads retain
+are appended to each matching NS cause's PARAM_COMMENT. The underlying
+\code{Assess_Indiv_Res} and \code{Assess_DU_Res} rows remain available for verification;
+monitoring uploads are restored if AV removes the last matching NS cause.
+All uploads retain
 the 46 template columns. STATE_IR_CAT_CODE is left blank for manual entry.
 }
 \description{
@@ -117,8 +120,12 @@ Standards (SWQS) and the \href{https://www.env.nm.gov/surface-water-quality/calm
 }
 \details{
 Routine progress and join messages are omitted; warnings and errors
-remain visible. In analytical runs, insufficient-data results with any
-recorded total, acute, or chronic excursion are 3C, even if \code{Exceed} is No.
+remain visible. In analytical runs, insufficient-data non-toxic results
+with any recorded excursion are 3C, even if \code{Exceed} is No; no excursions
+gives 3B. Low-sample toxics are 5C with at least one acute or more than one
+chronic excursion (more than one excursion for single-criterion methods),
+otherwise 3B. Low sample size uses the assessable count when available,
+or the analysis's insufficient-data/low-N rationale.
 Verified category decisions remain authoritative regardless of counts.
 Explicit fully supporting delistings use "Delist for" in generated ROD
 statements; ordinary fully supporting exceptions retain "2 for".
@@ -166,7 +173,11 @@ Initial analytical runs capture \code{Original_R_Category} and \code{Original_Ra
 \code{AV_Change} is regenerated from the original and current categories, appended
 to \code{Rationale}, parameter comments and AU rationale, including alongside
 custom text overrides. The note reads "changed during AV from X to Y";
-reruns replace the generated annotation instead of accumulating copies.
+parameter comments include only the selected row's change. AU rationales
+retain all changes, labelled with the analytical characteristic, analysis
+source when available, and designated use, so a grab change is not
+attributed to an unchanged LTD record sharing its SQUID parameter name.
+Reruns replace the generated annotation instead of accumulating copies.
 Original counts and Exceed values remain evidence and do not reverse AV
 decisions. An older verified table without \code{Original_R_Category} leaves
 that value missing; recover it from the original assessment for automatic

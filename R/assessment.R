@@ -61,11 +61,18 @@
 #' output name is retained), with 3A/3B suppressed
 #' for uses having any assessable parameter. Monitoring rows matching an NS
 #' cause's AU and SQUID parameter are omitted across all uses; their comments
-#' are appended to each matching NS cause's PARAM_COMMENT. All uploads retain
+#' are appended to each matching NS cause's PARAM_COMMENT. The underlying
+#' `Assess_Indiv_Res` and `Assess_DU_Res` rows remain available for verification;
+#' monitoring uploads are restored if AV removes the last matching NS cause.
+#' All uploads retain
 #' the 46 template columns. STATE_IR_CAT_CODE is left blank for manual entry.
 #' @details Routine progress and join messages are omitted; warnings and errors
-#'   remain visible. In analytical runs, insufficient-data results with any
-#'   recorded total, acute, or chronic excursion are 3C, even if `Exceed` is No.
+#'   remain visible. In analytical runs, insufficient-data non-toxic results
+#'   with any recorded excursion are 3C, even if `Exceed` is No; no excursions
+#'   gives 3B. Low-sample toxics are 5C with at least one acute or more than one
+#'   chronic excursion (more than one excursion for single-criterion methods),
+#'   otherwise 3B. Low sample size uses the assessable count when available,
+#'   or the analysis's insufficient-data/low-N rationale.
 #'   Verified category decisions remain authoritative regardless of counts.
 #'   Explicit fully supporting delistings use "Delist for" in generated ROD
 #'   statements; ordinary fully supporting exceptions retain "2 for".
@@ -113,7 +120,11 @@
 #'   `AV_Change` is regenerated from the original and current categories, appended
 #'   to `Rationale`, parameter comments and AU rationale, including alongside
 #'   custom text overrides. The note reads "changed during AV from X to Y";
-#'   reruns replace the generated annotation instead of accumulating copies.
+#'   parameter comments include only the selected row's change. AU rationales
+#'   retain all changes, labelled with the analytical characteristic, analysis
+#'   source when available, and designated use, so a grab change is not
+#'   attributed to an unchanged LTD record sharing its SQUID parameter name.
+#'   Reruns replace the generated annotation instead of accumulating copies.
 #'   Original counts and Exceed values remain evidence and do not reverse AV
 #'   decisions. An older verified table without `Original_R_Category` leaves
 #'   that value missing; recover it from the original assessment for automatic
@@ -450,6 +461,7 @@ assessment <- function(Conventionals_ALU_table = NULL
   if (length(data_list) == 0) {
     df_AnalysisResults <- tibble::tibble(
       WATER_ID = character(), WATER_NAME = character(), DU = character(), CHR_UID = numeric(),
+      Analysis_Source = character(),
       CHARACTERISTIC_NAME = character(), SAMPLE_FRACTION = character(),
       n_Samples = numeric(), n_Samples_assessable = numeric(), Method = character(),
       Rationale = character(), Exceed = character(), n_Exceed = numeric(),
@@ -530,16 +542,27 @@ assessment <- function(Conventionals_ALU_table = NULL
   # Individual Parameter Determinations ####
   # Fully Supporting, Not Supporting, and Not Assessed.
   # Exceed reflects the method's decision threshold; low-n rows can still
-  # contain excursions when that flag is No. Use those counts for 3C.
+  # contain excursions when that flag is No. Non-toxics use any excursion for
+  # 3C. Low-n toxics use the n=4 threshold: one acute or >1 chronic excursion
+  # (or >1 for single-criterion methods) is 5C; below that threshold is 3B.
   df_indiv_results <- df_AnalysisResults_v3 %>%
-    dplyr::mutate(Determination = dplyr::case_when((Rationale == "Data Insufficient")
+    dplyr::mutate(.low_n_toxic = grepl("^Toxics_", Analysis_Source) &
+                    (n_Samples_assessable <= 3 |
+                       Rationale %in% c("Data Insufficient", "Data Sufficient; Low N Samples")),
+                  .toxic_threshold = n_Exceed_Acute >= 1 | n_Exceed_Chronic > 1 |
+                    (is.na(n_Exceed_Acute) & is.na(n_Exceed_Chronic) & n_Exceed > 1),
+                  Determination = dplyr::case_when(.low_n_toxic & .toxic_threshold ~ "Not Supporting",
+                                                  .low_n_toxic ~ "Not Assessed",
+                                                  (Rationale == "Data Insufficient")
                                                    ~ "Not Assessed"
                                                    , (Rationale == "Data Sufficient; Low N Samples")
                                                    ~ "Not Assessed"
                                                    , (Exceed == "Yes") ~ "Not Supporting"
                                                    , (Exceed == "No") ~ "Fully Supporting"
                                                    , TRUE ~ "Error - New logic necessary")
-                  , Individual_Category = dplyr::case_when((Determination == "Not Assessed"
+                  , Individual_Category = dplyr::case_when(.low_n_toxic & .toxic_threshold ~ "5c",
+                                                           .low_n_toxic ~ "3b",
+                                                           (Determination == "Not Assessed"
                                                             & (Exceed == "Yes" |
                                                                  n_Exceed > 0 |
                                                                  n_Exceed_Acute > 0 |
@@ -552,7 +575,8 @@ assessment <- function(Conventionals_ALU_table = NULL
                                                            ~ "5" # could be updated to be "4 or 5"
                                                            , (Determination == "Fully Supporting")
                                                            ~ "2" # could be updated to "1 or 2"
-                                                           , TRUE ~ NA))
+                                                           , TRUE ~ NA)) %>%
+    dplyr::select(-.low_n_toxic, -.toxic_threshold)
 
   # Integrate nutrient results ####
   # Fallback empty nutrient frames if missing

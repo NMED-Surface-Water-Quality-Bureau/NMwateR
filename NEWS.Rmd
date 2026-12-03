@@ -23,6 +23,8 @@ cat(paste0("Last Update: ",Sys.time()))
 
 # Development version
 
+-   Addressed issue #5: limited parameter AV change notes to the selected row and labelled all AU change notes with their analytical characteristic, available analysis source, and use. Separated low-sample toxic 3B/5C thresholds from non-toxic 3B/3C rules while preserving verified decisions.
+-   Added issue #3 regression coverage for cross-use monitoring suppression during initial analysis and restoration when AV removes the last matching NS cause; clarified that intermediate evidence is retained.
 -   Prevented 3A/3B/3C monitoring uploads from overwriting NS causes for the same AU and SQUID parameter across uses; displaced comments are retained on NS cause rows.
 -   Added client-confirmed SQUID aliases for nitrite plus nitrate, nitrate, and ammonia. Retained "not enough information" for 3B monitoring records.
 

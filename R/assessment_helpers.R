@@ -509,6 +509,14 @@ assessment_delisting_reasons <- function() {
   }
   for (field in setdiff(c("PARAM_COMMENT", "ASSESSMENT_RATIONALE", "AV_Notes", "DELISTING_REASON",
                           "ROD_Include", "Assessment_Qualifier", "AV_Change"), names(rows))) rows[[field]] <- NA_character_
+  # Export aliases can combine distinct characteristics, such as grab and LTD
+  # temperature. Retain all AU audit notes, but identify the row actually edited.
+  change_label <- as.character(rows$CHARACTERISTIC_NAME)
+  if ("Analysis_Source" %in% names(rows)) {
+    source <- trimws(as.character(rows$Analysis_Source))
+    known_source <- !is.na(source) & nzchar(source)
+    change_label[known_source] <- paste0(change_label[known_source], " [", source[known_source], "]")
+  }
   needed <- rows %>%
     dplyr::group_by(ASSESSMENT_UNIT_ID, USE_NAME) %>%
     dplyr::mutate(.assessed = any(PARAM_STATE_IR_CAT %in% c("5", "5c", "4 or 5", "4a", "4b", "4c", "3c", "2", "1 or 2"))) %>%
@@ -541,11 +549,12 @@ assessment_delisting_reasons <- function() {
   # Narratives and explicit AU overrides may be supplied on any row, including
   # fully supporting parameters that are otherwise omitted from the rationale.
   narratives <- rows %>%
+    dplyr::mutate(.av_change_label = paste0(change_label, " (", DU, "): ", AV_Change)) %>%
     dplyr::group_by(ASSESSMENT_UNIT_ID) %>%
     dplyr::summarise(override = combine(sort(nonblank(ASSESSMENT_RATIONALE))),
                      notes = combine(sort(nonblank(AV_Notes))),
                      changes = combine(sort(nonblank(ifelse(is.na(AV_Change), NA_character_,
-                       paste0(PARAM_NAME, " (", DU, "): ", AV_Change))))), .groups = "drop")
+                       .av_change_label)))), .groups = "drop")
   # Aquatic life uses omit a use prefix and share one AU/parameter statement.
   aquatic <- c("ColdWAL", "CoolWAL", "HQColdWAL", "LAL", "MCWAL", "MWWAL", "WWAL")
   au_statements <- needed %>%
@@ -564,10 +573,11 @@ assessment_delisting_reasons <- function() {
       if (!is.na(base) && !is.na(change) && grepl(change, base, fixed = TRUE)) base
       else combine(c(base, change))
     }, character(1))) %>% dplyr::select(ASSESSMENT_UNIT_ID, ASSESSMENT_RATIONALE)
-  # Append parameter audit notes after generating the AU narrative, which has
-  # its own complete list of changes (including fully supporting parameters).
-  changes <- rows %>% dplyr::group_by(ASSESSMENT_UNIT_ID, USE_NAME, PARAM_NAME) %>%
-    dplyr::summarise(.changes = combine(sort(nonblank(AV_Change))), .groups = "drop")
+  # Only the selected row's AV change belongs on its SQUID parameter record.
+  # Other changes remain in the explicitly labelled AU audit notes above.
+  changes <- rows %>%
+    .assessment_select_result(c("ASSESSMENT_UNIT_ID", "USE_NAME", "PARAM_NAME"), "PARAM_STATE_IR_CAT") %>%
+    dplyr::transmute(ASSESSMENT_UNIT_ID, USE_NAME, PARAM_NAME, .changes = AV_Change)
   statements <- statements %>%
     dplyr::left_join(changes, by = c("ASSESSMENT_UNIT_ID", "USE_NAME", "PARAM_NAME")) %>%
     dplyr::mutate(PARAM_COMMENT = vapply(seq_len(dplyr::n()), function(i) {

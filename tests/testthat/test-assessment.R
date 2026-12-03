@@ -454,6 +454,41 @@ test_that("monitoring cannot overwrite an NS AU/parameter across uses", {
     result$Assess_Upload_Report)
 })
 
+test_that("analytical causes suppress monitoring across uses and AV can restore it (issue #3)", {
+  input <- tibble::tibble(
+    WATER_ID = "NM-2116.A_042", WATER_NAME = "Chama test waterbody",
+    DU = c("HQColdWAL", "DWS", "IRR", "LW", "WWAL"),
+    CHR_UID = 1674, CHARACTERISTIC_NAME = "Temperature, water",
+    Rationale = c("Data Sufficient", rep("Data Insufficient", 4)),
+    Exceed = c("Yes", rep("No", 4)), n_Samples = c(4, 1, 1, 1, 1),
+    n_Exceed = c(2, 0, 0, 0, 1))
+  result <- assessment(Conventionals_ALU_table = input)
+  expect_equal(result$Assess_Upload_Report_NS$PARAM_NAME, "Temperature")
+  expect_equal(nrow(result$Assess_Upload_Report_3C3B), 0L)
+  expect_equal(nrow(result$Assess_DU_Res), 5L)
+  expect_equal(sum(result$Assess_DU_Res$Individual_Category == "3b"), 3L)
+  expect_equal(sum(result$Assess_DU_Res$Individual_Category == "3c"), 1L)
+  expect_false(any(result$Assess_Upload_Report$PARAM_STATUS_NAME %in% "Monitored"))
+
+  # Suppression affects uploads only: AV must retain all use/parameter evidence.
+  verified <- result$Assess_DU_Res
+  verified$Individual_Category[verified$DU == "HQColdWAL"] <- "2"
+  restored <- assessment(Verified_results_table = verified)
+  expect_equal(nrow(restored$Assess_Upload_Report_NS), 0L)
+  monitoring <- restored$Assess_Upload_Report_3C3B
+  expect_equal(nrow(monitoring), 4L)
+  expect_setequal(monitoring$USE_NAME, c("Domestic Water Supply", "Irrigation",
+                                       "Livestock Watering", "Warmwater Aquatic Life"))
+  expect_equal(sum(monitoring$PARAM_STATE_IR_CAT == "3B"), 3L)
+  expect_equal(sum(monitoring$PARAM_STATE_IR_CAT == "3C"), 1L)
+
+  verified <- restored$Assess_DU_Res
+  verified$Individual_Category[verified$DU == "HQColdWAL"] <- "5A"
+  impaired <- assessment(Verified_results_table = verified)
+  expect_equal(impaired$Assess_Upload_Report_NS$PARAM_NAME, "Temperature")
+  expect_equal(nrow(impaired$Assess_Upload_Report_3C3B), 0L)
+})
+
 test_that("nitrogen characteristics export with the client-specified SQUID names", {
   analytical <- c("Nitrogen, Nitrite (NO2) + Nitrate (NO3) as N",
     "Nitrogen, Nitrate (NO3) as N", "Nitrogen, ammonia as N")
@@ -1048,4 +1083,95 @@ test_that("missing fraction metadata is not inferred from IDs or designated uses
   qualified <- assessment(Verified_results_table = input)
   expect_true(is.na(qualified$Assess_DU_Res$ASSESSMENT_FRACTION))
   expect_equal(qualified$Assess_Upload_Report_NS$PARAM_NAME, "Selenium, Total Recoverable")
+})
+
+test_that("AV notes distinguish grab changes from the selected LTD SQUID record", {
+  input <- tibble::tibble(
+    WATER_ID = "NM-2115_10", WATER_NAME = "Chama test waterbody", DU = "ColdWAL",
+    CHR_UID = c(1674, 1675),
+    CHARACTERISTIC_NAME = c("Temperature, water", "Maximum - Temperature, water"),
+    Analysis_Source = c("Conventionals_ALU", "LTD_ALU"),
+    Individual_Category = c("3B", "5A"), Original_R_Category = c("3c", "5"),
+    Rationale = "Data Sufficient", n_Samples = c(3, 1), n_Exceed = c(1, 1),
+    LTD_Exceedance_Years = c(NA, "2024"))
+  note <- "Temperature, water [Conventionals_ALU] (ColdWAL): changed during AV from 3c to 3B."
+  result <- assessment(Verified_results_table = input)
+  ns <- result$Assess_Upload_Report_NS
+  expect_equal(ns$PARAM_NAME, "Temperature")
+  expect_equal(ns$PARAM_STATE_IR_CAT, "5A")
+  expect_false(grepl("changed during AV", ns$PARAM_COMMENT, fixed = TRUE))
+  expect_match(ns$ASSESSMENT_RATIONALE, note, fixed = TRUE)
+  expect_equal(result$Assess_DU_Res$AV_Change[result$Assess_DU_Res$CHR_UID == 1674],
+               "changed during AV from 3c to 3B.")
+  expect_equal(assessment(Verified_results_table = result$Assess_DU_Res), result)
+
+  # If the selected LTD row also changes, only its own note goes on the cause.
+  input$Individual_Category[2] <- "5C"
+  input$PARAM_COMMENT <- c(NA, "Reviewer LTD statement.")
+  input$ASSESSMENT_RATIONALE <- "Reviewer AU rationale."
+  result <- assessment(Verified_results_table = input)
+  ns <- result$Assess_Upload_Report_NS
+  expect_equal(ns$PARAM_COMMENT,
+               "Reviewer LTD statement. changed during AV from 5 to 5C.")
+  expect_match(ns$ASSESSMENT_RATIONALE, note, fixed = TRUE)
+  expect_match(ns$ASSESSMENT_RATIONALE,
+    "Maximum - Temperature, water [LTD_ALU] (ColdWAL): changed during AV from 5 to 5C.", fixed = TRUE)
+  expect_match(ns$ASSESSMENT_RATIONALE, "Reviewer AU rationale.", fixed = TRUE)
+  expect_equal(assessment(Verified_results_table = result$Assess_DU_Res), result)
+  expect_equal(assessment(Verified_results_table = input[2:1, ])$Assess_Upload_Report,
+               result$Assess_Upload_Report)
+})
+
+test_that("low-n ALU toxics use acute and chronic thresholds instead of non-toxic 3C", {
+  input <- tibble::tibble(
+    WATER_ID = paste0("AU", seq_len(9)), WATER_NAME = "Test waterbody", DU = "ColdWAL",
+    CHR_UID = 549, CHARACTERISTIC_NAME = "Aluminum", SAMPLE_FRACTION = "Dissolved",
+    n_Samples = c(1, 2, 3, 1, 2, 3, 4, 4, 6),
+    n_Samples_assessable = c(1, 2, 3, 1, 2, 3, 4, 4, 3),
+    Rationale = c(rep("Data Insufficient", 3), rep("Data Sufficient", 5), "Data Insufficient"),
+    Exceed = c("Yes", "No", "No", "Yes", "Yes", "Yes", "No", "Yes", "No"),
+    n_Exceed_Acute = c(0, 0, 0, 1, 0, 1, 0, 1, 0),
+    n_Exceed_Chronic = c(1, 1, 0, 1, 2, 2, 1, 1, 1))
+  for (table in c("Toxics_ALU_nonHDM_table", "Toxics_ALU_HDM_table")) {
+    result <- do.call(assessment, setNames(list(input), table))
+    expect_equal(result$Assess_DU_Res$Individual_Category,
+                 c("3b", "3b", "3b", "5c", "5c", "5c", "2", "5", "3b"), info = table)
+    expect_equal(result$Assess_DU_Res$Determination,
+                 c(rep("Not Assessed", 3), rep("Not Supporting", 3),
+                   "Fully Supporting", "Not Supporting", "Not Assessed"), info = table)
+    expect_setequal(result$Assess_Upload_Report_NS$PARAM_STATE_IR_CAT, c("5A", "5C"))
+    expect_true(all(result$Assess_Upload_Report_3C3B$PARAM_STATE_IR_CAT == "3B"))
+    verified <- result$Assess_DU_Res
+    verified$Individual_Category[1] <- "3c"
+    expect_equal(assessment(Verified_results_table = verified)$Assess_DU_Res$Individual_Category[1], "3c")
+  }
+})
+
+test_that("insufficient non-toxics retain the any-excursion 3C rule", {
+  input <- tibble::tibble(
+    WATER_ID = paste0("AU", 1:4), WATER_NAME = "Test waterbody", DU = "ColdWAL",
+    CHR_UID = 1674, CHARACTERISTIC_NAME = "Temperature, water",
+    n_Samples = c(1, 2, 3, 3), Rationale = "Data Insufficient", Exceed = "No",
+    n_Exceed = c(1, 1, 1, 0))
+  for (table in c("Conventionals_ALU_table", "Conventionals_LW_table", "pH_PCR_table",
+                  "Bacteria_PCR_SCR_table", "Turbidity_ALU_table", "LTD_ALU_table")) {
+    result <- do.call(assessment, setNames(list(input), table))
+    expect_equal(result$Assess_DU_Res$Individual_Category, c("3c", "3c", "3c", "3b"), info = table)
+  }
+})
+
+test_that("single-criterion low-n toxics require more than one exceedance for 5C", {
+  input <- tibble::tibble(
+    WATER_ID = paste0("AU", 1:5), WATER_NAME = "Test waterbody", DU = "DWS",
+    CHR_UID = 549, CHARACTERISTIC_NAME = "Aluminum", n_Samples = c(1, 2, 3, 4, 2),
+    Rationale = c("Data Insufficient", "Data Insufficient", "Data Sufficient; Low N Samples",
+                  "Data Sufficient", "Data Insufficient"),
+    Exceed = c("Yes", "No", "Yes", "Yes", "No"), n_Exceed = c(1, 1, 2, 2, 0))
+  for (use in c(DWS = "DWS", IRR = "IRR", LW = "LW", WH = "WH", HH = "ColdWAL")) {
+    input$DU <- use
+    table <- paste0("Toxics_", if (use == "ColdWAL") "HH" else use, "_table")
+    result <- do.call(assessment, setNames(list(input), table))
+    expect_equal(result$Assess_DU_Res$Individual_Category,
+                 c("3b", "3b", "5c", "5", "3b"), info = table)
+  }
 })

@@ -342,6 +342,10 @@ export_assessment(assessment_list, file.path("outputs", "assessment_initial"))
 
 For AV, review the complete exported `Assess_DU_Res.csv` and edit `Individual_Category` as needed. Keep all intended rows, supporting statistics, and `Original_R_Category` for automatic AV change notes. Add `AV_Notes` for reviewer notes. Supply `DELISTING_REASON` for an explicit delisting; `assessment_delisting_reasons()` lists the reason choices and suggested categories. Use `Delisting_Category` when a different final category is needed or the reason has no default. Retain `ASSESSMENT_FRACTION` unless it needs to be resolved again from criteria, in which case clear it before the rerun.
 
+AV change notes in `PARAM_COMMENT` describe only the row selected for that SQUID parameter. The AU rationale retains changes from all rows, identifying the analytical characteristic, analysis source when available, and designated use. For example, changing grab temperature from 3C to 3B adds `Temperature, water [Conventionals_ALU] (ColdWAL): changed during AV from 3c to 3B.` to the AU rationale without adding that change to an unchanged LTD Temperature cause's parameter comment.
+
+Initial assessments distinguish low-sample non-toxics from toxics. Insufficient non-toxic data with any excursion are 3C; without excursions they are 3B. Low-sample toxics remain 3B below the impairment threshold and become 5C with one acute or more than one chronic excursion (more than one for a single-criterion method). Verified category edits remain authoritative on the post-AV run.
+
 ```{r post_AV}
 # Resolve missing DU values against the project's designated-use data first.
 # Read as text to preserve identifiers and sparsely populated AV fields.
