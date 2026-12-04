@@ -11,6 +11,19 @@
 #' data compared to ALU water quality criteria. The second, labeled "Indiv_Res"
 #' is an intermediate file used for QA/QC purposes.
 #'
+#' @details TN and TP medians are calculated by AU, station, parameter, and
+#' criterion, pooling sample metadata and projects. Each station is assessed
+#' before selecting the most conservative station conclusion for the AU:
+#' exceedance with sufficient data, limited-data exceedance, no exceedance with
+#' sufficient data, then limited-data no exceedance. The intermediate output
+#' identifies the selected station, median, and that station's sample count;
+#' TN/TP n_Exceed is always zero or one when a threshold is available. Delta DO
+#' retains individual-observation counts summed across stations. Site classes
+#' are assigned once per AU; if supplied classes differ, the class with the
+#' lowest threshold is used (TN: Steep, Moderate, Flat; TP: Steep,
+#' Flat-Moderate, High-Volcanic). Metadata differences do not create additional
+#' medians or nutrient decisions.
+#'
 #' @examples
 #' df_Chem_combined <- NMwateR::example_chemistry_processed
 #' df_DU_processed <- NMwateR::example_DU_processed
@@ -55,6 +68,17 @@ Nutrients_Streams <- function(Chem_table
     dplyr::filter(DU %in% ALUs) %>%
     dplyr::filter(Criteria_Name %in% c("DO_WQC"))
 
+  # Assign one TN and TP site class to the whole AU, across uses and stations.
+  site_class <- function(x, classes) {
+    available <- classes[classes %in% x]
+    if (length(available) == 0) NA_character_ else available[1]
+  }
+  df_DU_v2 <- df_DU_v2 %>%
+    dplyr::group_by(WATER_ID) %>%
+    dplyr::mutate(TN_SITE_CLASS = site_class(TN_SITE_CLASS, c("Steep", "Moderate", "Flat"))
+                  , TP_SITE_CLASS = site_class(TP_SITE_CLASS, c("Steep", "Flat-Moderate", "High-Volcanic"))) %>%
+    dplyr::ungroup()
+
   df_Ecoregion <- df_DU_v2 %>%
     dplyr::select(WATER_ID, ECOREGION) %>%
     # extract Level III ecoregion from the Level IV ecoregion
@@ -63,7 +87,8 @@ Nutrients_Streams <- function(Chem_table
     dplyr::distinct()
 
   df_DU_v2_subset <- df_DU_v2 %>%
-    dplyr::select(WATER_ID, DU, Waterbody, DU, TN_SITE_CLASS, TP_SITE_CLASS, ECOREGION, ELEVATION)
+    dplyr::select(WATER_ID, DU, Waterbody, TN_SITE_CLASS, TP_SITE_CLASS, ECOREGION, ELEVATION) %>%
+    dplyr::distinct()
 
   ## Trim chem data ####
 
@@ -77,7 +102,7 @@ Nutrients_Streams <- function(Chem_table
   CHR_UID_Unique <- c(1418, 1416, 1674, 999919)
 
   df_Chem_v2a <- Chem_table %>%
-    # filter for only lakes
+    # filter for stream chemistry and deployments
     dplyr::filter(SAMPLING_EVENT_TYPE %in% c("RIVER/STREAM-CHEMICAL", "LONG TERM DEPLOYMENT")) %>%
     # filter for TN, TP, and DO
     dplyr::filter(CHR_UID %in% CHR_UID_Unique)
@@ -106,9 +131,16 @@ Nutrients_Streams <- function(Chem_table
     # remove TKN and NO2+NO3
     dplyr::filter(CHR_UID != 1416 & CHR_UID != 1418) %>%
     dplyr::mutate(CHARACTERISTIC_NAME = dplyr::case_when(CHARACTERISTIC_NAME == "Phosphorus as P" ~ "Total Phosphorus",
-                                           TRUE ~ CHARACTERISTIC_NAME))
+                                           TRUE ~ CHARACTERISTIC_NAME)) %>%
+    # Keep each observation identifiable when DU/context joins repeat rows.
+    dplyr::mutate(.sample_id = dplyr::row_number())
 
   rm(df_Chem_v2a)
+
+  df_AU_projects <- df_Chem_v2 %>%
+    dplyr::group_by(WATER_ID) %>%
+    dplyr::summarise(PROJECT_NAME = paste(sort(unique(stats::na.omit(PROJECT_NAME))), collapse = "; ")
+                     , .groups = "drop")
 
   df_results <- df_Chem_v2 %>%
     dplyr::full_join(., df_DU_v2_subset, by = intersect(names(.), names(df_DU_v2_subset)), relationship = "many-to-many") %>%
@@ -130,14 +162,10 @@ Nutrients_Streams <- function(Chem_table
                                                    CHR_UID == 1674 ~ "TP_WQC",
                                                    CHR_UID == 999919 ~ "DODELTA_WQC")) %>%
     # TN and TP are on site medians, not on single samples.
-    dplyr::group_by(WATER_ID, WATER_NAME, PROJECT_NAME, STATION, STATION_NAME,
-                    SAMPLING_EVENT_TYPE, ACTIVITY_TYPE, SAMPLE_TYPE,
-                    SAMPLE_FRACTION, CHR_UID, CHARACTERISTIC_NAME,
-                    UNITS, DU, Waterbody, TN_SITE_CLASS, TP_SITE_CLASS,
-                    Criteria_Name, Criteria_Value, ASSESSABILITY_QUALIFIER_CODE) %>%
-    dplyr::mutate(MEASUREMENT_median = dplyr::case_when(CHR_UID %in% c(1415, 1674) ~ median(MEASUREMENT_num)),
-                  MEASUREMENT_p75 = dplyr::case_when(CHR_UID %in% c(1415, 1674) ~ quantile(MEASUREMENT_num, 0.75, na.rm = TRUE)),
-                  MEASUREMENT_IQR = dplyr::case_when(CHR_UID %in% c(1415, 1674) ~ quantile(MEASUREMENT_num, 0.75, na.rm = TRUE) - quantile(MEASUREMENT_num, 0.25, na.rm = TRUE)),
+    dplyr::group_by(WATER_ID, STATION, CHR_UID, Criteria_Name, Criteria_Value) %>%
+    dplyr::mutate(MEASUREMENT_median = dplyr::case_when(CHR_UID %in% c(1415, 1674) ~ median(MEASUREMENT_num[!duplicated(.sample_id)], na.rm = TRUE)),
+                  MEASUREMENT_p75 = dplyr::case_when(CHR_UID %in% c(1415, 1674) ~ quantile(MEASUREMENT_num[!duplicated(.sample_id)], 0.75, na.rm = TRUE)),
+                  MEASUREMENT_IQR = dplyr::case_when(CHR_UID %in% c(1415, 1674) ~ quantile(MEASUREMENT_num[!duplicated(.sample_id)], 0.75, na.rm = TRUE) - quantile(MEASUREMENT_num[!duplicated(.sample_id)], 0.25, na.rm = TRUE)),
                   MEASUREMENT_outlierthreshold = dplyr::case_when(CHR_UID %in% c(1415, 1674) ~ MEASUREMENT_p75 + 3 * MEASUREMENT_IQR)) %>%
     dplyr::ungroup() %>%
     # "Exceed" determines whether median is exceeded for TN and TP or whether a sample is exceeded for DO.
@@ -199,17 +227,50 @@ Nutrients_Streams <- function(Chem_table
 
 
 
+  # Qualifiers retain the existing conservative priority across the whole AU.
+  assessment_code <- function(x) {
+    priority <- c("NEITHER", "NON", "BOTH")
+    priority[match(TRUE, priority %in% x)]
+  }
+
   df_results_v2 <- df_results %>%
     tidyr::drop_na(WATER_NAME) %>%
-    dplyr::group_by(WATER_ID, WATER_NAME, PROJECT_NAME, #STATION, STATION_NAME, # Note: group by AU rather than station?
-                    SAMPLING_EVENT_TYPE, Waterbody,  DU, CHR_UID, CHARACTERISTIC_NAME,
-                    UNITS, Criteria_Name, Criteria_Value, ASSESSABILITY_QUALIFIER_CODE) %>%
-    dplyr::reframe(n_Samples = dplyr::n(),
-                     n_Exceed = dplyr::case_when(Criteria_Name %in% c("DODELTA_WQC") ~ sum(Exceed == "Yes"),
-                                                 # Note: number of exceedances for TN and TP is either 1 or 0 (based on median)
-                                                 Criteria_Name %in% c("TN_WQC", "TP_WQC") ~ sum(Exceed == "Yes")/n_Samples),
-
-                     outlier_flag = ifelse(any(MEASUREMENT_outlier == "Yes", na.rm = TRUE), "Yes", "")) %>%
+    # Decide each station first, without splitting on sample metadata.
+    dplyr::group_by(WATER_ID, STATION, Waterbody, DU, CHR_UID, Criteria_Name, Criteria_Value) %>%
+    dplyr::summarise(WATER_NAME = dplyr::first(WATER_NAME)
+                     , PROJECT_NAME = paste(sort(unique(stats::na.omit(PROJECT_NAME))), collapse = "; ")
+                     , STATION_NAME = dplyr::first(STATION_NAME)
+                     , CHARACTERISTIC_NAME = dplyr::first(CHARACTERISTIC_NAME)
+                     , UNITS = dplyr::first(UNITS)
+                     , MEASUREMENT_median = dplyr::first(MEASUREMENT_median)
+                     , n_Samples = dplyr::n_distinct(.sample_id)
+                     , n_Exceed = if (dplyr::first(Criteria_Name) == "DODELTA_WQC") {
+                         dplyr::n_distinct(.sample_id[Exceed %in% "Yes"])
+                       } else if (all(is.na(Exceed))) NA_real_
+                       else as.numeric(any(Exceed == "Yes", na.rm = TRUE))
+                     , ASSESSABILITY_QUALIFIER_CODE = assessment_code(ASSESSABILITY_QUALIFIER_CODE)
+                     , outlier_flag = ifelse(any(MEASUREMENT_outlier == "Yes", na.rm = TRUE), "Yes", "")
+                     , .groups = "drop") %>%
+    dplyr::mutate(.station_rank = dplyr::case_when(n_Exceed == 1 & n_Samples > 3 ~ 1
+                                                  , n_Exceed == 1 ~ 2
+                                                  , n_Exceed == 0 & n_Samples > 3 ~ 3
+                                                  , n_Exceed == 0 ~ 4
+                                                  , TRUE ~ 5)) %>%
+    # Select the most conservative nutrient station, independent of sample share.
+    dplyr::group_by(WATER_ID, Waterbody, DU, CHR_UID, Criteria_Name, Criteria_Value) %>%
+    dplyr::arrange(.station_rank, dplyr::desc(n_Samples), STATION, .by_group = TRUE) %>%
+    dplyr::summarise(WATER_NAME = dplyr::first(WATER_NAME)
+                     , PROJECT_NAME = paste(sort(unique(PROJECT_NAME)), collapse = "; ")
+                     , STATION = if (dplyr::first(Criteria_Name) == "DODELTA_WQC") NA_character_ else dplyr::first(STATION)
+                     , STATION_NAME = if (dplyr::first(Criteria_Name) == "DODELTA_WQC") NA_character_ else dplyr::first(STATION_NAME)
+                     , CHARACTERISTIC_NAME = dplyr::first(CHARACTERISTIC_NAME)
+                     , UNITS = dplyr::first(UNITS)
+                     , MEASUREMENT_median = dplyr::first(MEASUREMENT_median)
+                     , n_Samples = if (dplyr::first(Criteria_Name) == "DODELTA_WQC") sum(n_Samples) else dplyr::first(n_Samples)
+                     , n_Exceed = if (dplyr::first(Criteria_Name) == "DODELTA_WQC") sum(n_Exceed) else dplyr::first(n_Exceed)
+                     , ASSESSABILITY_QUALIFIER_CODE = assessment_code(ASSESSABILITY_QUALIFIER_CODE)
+                     , outlier_flag = ifelse(any(outlier_flag == "Yes"), "Yes", "")
+                     , .groups = "drop") %>%
     # Note: TN and TP are assessed by median, so any number of excursions leads to non-support.
     dplyr::mutate(Exceed = dplyr::case_when(Criteria_Name %in% c("TN_WQC", "TP_WQC")
                                             & n_Exceed == 1 & n_Samples > 3
@@ -257,13 +318,13 @@ Nutrients_Streams <- function(Chem_table
       Enrichment_DODELTA = dplyr::case_when(
         Criteria_Name %in% c("DODELTA_WQC") & Exceed == "Yes" ~ "Yes",
         Criteria_Name %in% c("DODELTA_WQC") & Exceed == "No" ~ "No")) %>%
-    dplyr::group_by(WATER_ID, WATER_NAME, PROJECT_NAME) %>% # , STATION, STATION_NAME # Note: group by AU rather than station?
+    dplyr::group_by(WATER_ID, WATER_NAME) %>%
     # Set up support indicators corresponding to Appendix C
     # Yes needs to trump No
     dplyr::mutate(Enrichment_causal = ifelse(any(Enrichment_causal == "Not Assessable: Waterbody Type Mismatch", na.rm = TRUE), "Not Assessable: Waterbody Type Mismatch", ifelse(
       any(Enrichment_causal == "Yes", na.rm = TRUE), "Yes", ifelse(
-        any(Enrichment_causal == "No", na.rm = TRUE), "No", ifelse(
-          any(Enrichment_causal == "Limited Data, Exceedance", na.rm = TRUE), "Limited Data, Exceedance", ifelse(
+        any(Enrichment_causal == "Limited Data, Exceedance", na.rm = TRUE), "Limited Data, Exceedance", ifelse(
+          any(Enrichment_causal == "No", na.rm = TRUE), "No", ifelse(
             any(Enrichment_causal == "Limited Data, No Exceedance", na.rm = TRUE), "Limited Data, No Exceedance", NA
           ))))),
       Enrichment_DODELTA = ifelse(any(Enrichment_DODELTA == "Yes", na.rm = TRUE), "Yes", ifelse(
@@ -276,10 +337,10 @@ Nutrients_Streams <- function(Chem_table
     # format for results output
     dplyr::ungroup() %>%
     dplyr::mutate(R_Script_Name = "Nutrients_Streams") %>%
-    # keep station names
-    dplyr::select(WATER_ID, WATER_NAME, PROJECT_NAME, Waterbody, # STATION, STATION_NAME, # Note: group by AU rather than station?
+    # Retain the controlling station and median for QA/QC.
+    dplyr::select(WATER_ID, WATER_NAME, PROJECT_NAME, Waterbody, STATION, STATION_NAME,
                   CHR_UID, CHARACTERISTIC_NAME, UNITS, R_Script_Name, DU,
-                  n_Samples, Criteria_Value, Exceed, n_Exceed,
+                  n_Samples, MEASUREMENT_median, Criteria_Value, Exceed, n_Exceed,
                   Enrichment_causal, Enrichment_DODELTA,
                   ASSESSABILITY_QUALIFIER_CODE, outlier_flag, Delist_eligible)
 
@@ -294,6 +355,8 @@ Nutrients_Streams <- function(Chem_table
 
 
   df_results_v3 <- df_results_v2 %>%
+    dplyr::select(-PROJECT_NAME) %>%
+    dplyr::left_join(df_AU_projects, by = "WATER_ID") %>%
     dplyr::group_by(WATER_ID, WATER_NAME) %>%
     dplyr::mutate(Char_Exceeding = paste(unique(CHARACTERISTIC_NAME[Exceed == "Yes"]), collapse = ","),
                   outlier_flag = ifelse(any(outlier_flag == "Yes", na.rm = TRUE), "Yes", "")) %>%

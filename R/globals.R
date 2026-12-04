@@ -29,5 +29,7 @@ utils::globalVariables(c(
   "Submitter Qualifier Code", "Lab Qualifier Code", "SSWQC Copper Acute (ug/L)",
   "any_of", "Year", "Hardness_mgL", "Applicability", "DOC_mgL", "pH", "YEAR",
   "Rationale", "999919", "year", "Category", "Individual_Category"
+  , "Reference_Rank", "Subtraction", "FLAG_MRLgrtrCrit", "ADJ_GROSS_ALPHA"
+  , ".sample_id", ".station_rank"
   , "new_Individual_Category", "is_2", "is_3", "is_5", "cat_5_present"
   , "cat_2_present", "Use_Category", "Overall_Category", "Reported Value"))
