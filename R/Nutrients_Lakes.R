@@ -7,9 +7,11 @@
 #' contains a combination of grab, LTD, and lake profile data.
 #' @param DU_table Quality controlled Stations DU table from Data_Prep function.
 #'
-#' @returns A list of two dataframes. The first contains analyzed lake nutrient
+#' @returns A list of three dataframes. The first contains analyzed lake nutrient
 #' data compared to ALU water quality criteria, with one result per AU/designated
 #' use. The second, labeled "Indiv_Res", retains station-level evidence for QA/QC.
+#' `TN_Calculation_QC` reports TN calculation status and component counts for
+#' each AU/station/date.
 #' @details Concurrence uses characteristic IDs for total phosphorus (1674),
 #' chlorophyll a (791), pH (1648), dissolved oxygen (985), and calculated total
 #' nitrogen (1415), independent of display names. At least two complete sampling
@@ -18,6 +20,13 @@
 #' `1 or 2`, `3b`, `3a`, then missing categories. Distinct designated uses are
 #' retained. Supporting counts and station records remain in the individual
 #' results rather than being added across stations.
+#' TKN and NO2+NO3 are paired by AU, station, and date, independently of time,
+#' project metadata, and assessability code. Non-detect reporting limits are
+#' retained in the sum. One distinct finite result per component is required;
+#' conflicting same-day results are flagged instead of arbitrarily paired.
+#' Calculated TN retains the conservative component qualifier (NEITHER, NON,
+#' then BOTH), with no shared collection time assigned. Missing or invalid
+#' components are reported in TN_Calculation_QC and do not become TN samples.
 #'
 #' @examples
 #' df_Chem_combined <- NMwateR::example_chemistry_processed
@@ -89,32 +98,66 @@ Nutrients_Lakes <- function(Chem_table
     # filter for TN, TP, chlorophyll, DO, and pH
     dplyr::filter(CHR_UID %in% CHR_UID_Unique)
 
-  df_Chem_v2 <- df_Chem_v2a %>%
-    # calculate TN from TKN + NO2+NO3
-    # Note: Non-detects are already reported as the detection limit (see "Y" for LESS_THAN_YN).
-    # If NO2+NO3 and/or TKN is a nondetect, the detection limit should be used in the calculation.
-    # This procedure preserves that workflow.
-    dplyr::select(WATER_ID, WATER_NAME, PROJECT_NAME,
-                  STATION, STATION_NAME, SAMPLING_EVENT_TYPE, SAMPLE_TYPE,
-                  DATE, TIME, CHR_UID, MEASUREMENT_num) %>%
-    tidyr::pivot_wider(names_from = "CHR_UID", values_from = "MEASUREMENT_num") %>%
-    # Note: TN (calculated) CHR_UID is 1415.
-    dplyr::mutate(`1415` = `1418` + `1416`) %>%
-    tidyr::pivot_longer(cols = c(`1648`, `985`, `1418`, `1416`, `1674`, `791`
-                                 , `986`, `1415`),
-                        names_to = "CHR_UID", values_to = "MEASUREMENT_num") %>%
-    tidyr::drop_na(MEASUREMENT_num) %>%
-    dplyr::mutate(CHR_UID = as.numeric(CHR_UID)) %>%
-    dplyr::full_join(df_Chem_v2a, ., by = intersect(names(df_Chem_v2a), names(.))) %>%
-    # fill in TN details
-    dplyr::mutate(SAMPLE_FRACTION = dplyr::case_when(CHR_UID == 1415 ~ "Total",
-                                                     TRUE ~ SAMPLE_FRACTION),
-                  CHARACTERISTIC_NAME = dplyr::case_when(CHR_UID == 1415 ~ "Total Nitrogen",
-                                                         TRUE ~ CHARACTERISTIC_NAME),
-                  UNITS = dplyr::case_when(CHR_UID == 1415 ~ "mgL",
-                                           TRUE ~ UNITS)) %>%
-    # remove TKN and NO2+NO3
-    dplyr::filter(CHR_UID != 1416 & CHR_UID != 1418) %>%
+  ## Calculate total nitrogen by AU, station, and date ####
+  events <- df_Chem_v2a %>%
+    dplyr::filter(SAMPLING_EVENT_TYPE %in% c("LAKE-CHEMICAL", "RIVER/STREAM-CHEMICAL")) %>%
+    dplyr::group_by(WATER_ID, STATION, DATE) %>%
+    dplyr::group_split()
+  calculated <- list()
+  qc <- list()
+  for (i in seq_along(events)) {
+    event <- events[[i]]
+    tkn <- event[event$CHR_UID == 1416, , drop = FALSE]
+    nox <- event[event$CHR_UID == 1418, , drop = FALSE]
+    tkn_values <- unique(tkn$MEASUREMENT_num[is.finite(tkn$MEASUREMENT_num)])
+    nox_values <- unique(nox$MEASUREMENT_num[is.finite(nox$MEASUREMENT_num)])
+    units <- tolower(gsub("[/[:space:]]", "", c(tkn$UNITS, nox$UNITS)))
+    status <- if (is.na(event$STATION[1]) || !nzchar(trimws(event$STATION[1]))
+                  || is.na(event$DATE[1])) "Missing station/date"
+      else if (nrow(tkn) == 0 && nrow(nox) == 0) "Missing TKN and NO2+NO3"
+      else if (nrow(tkn) == 0) "Missing TKN"
+      else if (nrow(nox) == 0) "Missing NO2+NO3"
+      else if (length(tkn_values) == 0 || length(nox_values) == 0) "Invalid component result"
+      else if (length(tkn_values) > 1 || length(nox_values) > 1) "Ambiguous same-day components"
+      else if (any(is.na(units) | units != "mgl")) "Unsupported component units"
+      else "Calculated"
+    total <- if (status == "Calculated") tkn_values + nox_values else NA_real_
+    qc[[i]] <- data.frame(WATER_ID = event$WATER_ID[1], STATION = event$STATION[1]
+                          , DATE = event$DATE[1], n_TKN = length(tkn_values)
+                          , n_NO2_NO3 = length(nox_values), TN = total
+                          , TN_Status = status)
+    if (status != "Calculated") next
+
+    # Use a deterministic TKN row for descriptive metadata; retain the date
+    # match in QC rather than inventing a shared collection time.
+    tkn <- tkn[is.finite(tkn$MEASUREMENT_num), , drop = FALSE]
+    tkn <- tkn[do.call(order, lapply(tkn, as.character)), , drop = FALSE]
+    row <- tkn[1, , drop = FALSE]
+    row$CHR_UID <- 1415
+    row$CHARACTERISTIC_NAME <- "Total Nitrogen"
+    row$MEASUREMENT_num <- total
+    row$SAMPLE_FRACTION <- "Total"
+    row$UNITS <- "mgL"
+    # TN is date-paired; the two components need not have a common time.
+    row$TIME[] <- NA
+    if ("MEASUREMENT" %in% names(row)) row$MEASUREMENT <- as.character(total)
+    if ("LESS_THAN_YN" %in% names(row)) {
+      row$LESS_THAN_YN <- if (any(c(tkn$LESS_THAN_YN, nox$LESS_THAN_YN) == "Y", na.rm = TRUE)) "Y" else "N"
+    }
+    if ("ASSESSABILITY_QUALIFIER_CODE" %in% names(row)) {
+      codes <- c("NEITHER", "NON", "BOTH")
+      row$ASSESSABILITY_QUALIFIER_CODE <- codes[match(TRUE, codes %in%
+        c(tkn$ASSESSABILITY_QUALIFIER_CODE, nox$ASSESSABILITY_QUALIFIER_CODE))]
+    }
+    calculated[[i]] <- row
+  }
+  tn <- dplyr::bind_rows(calculated)
+  result <- dplyr::bind_rows(df_Chem_v2a[!df_Chem_v2a$CHR_UID %in% c(1416, 1418), , drop = FALSE], tn)
+  # Keep the QC schema stable when there are no chemical sampling events.
+  qc_empty <- data.frame(WATER_ID = character(), STATION = character(), DATE = as.Date(character())
+                         , n_TKN = integer(), n_NO2_NO3 = integer(), TN = numeric(), TN_Status = character())
+  TN_results <- list(Chemistry = result, TN_Calculation_QC = dplyr::bind_rows(qc_empty, dplyr::bind_rows(qc)))
+  df_Chem_v2 <- TN_results$Chemistry %>%
     dplyr::mutate(CHARACTERISTIC_NAME = dplyr::case_when(CHARACTERISTIC_NAME == "Phosphorus as P"
                                                   ~ "Total Phosphorus",
                                            TRUE ~ CHARACTERISTIC_NAME))
@@ -401,6 +444,7 @@ Nutrients_Lakes <- function(Chem_table
   # Export data ####
   return(list(
     Nutrients_Lakes = df_results_v3,
-    Nutrients_Lakes_Indiv_Res = df_results_v2))
+    Nutrients_Lakes_Indiv_Res = df_results_v2,
+    TN_Calculation_QC = TN_results$TN_Calculation_QC))
 
 } # END ~ Function

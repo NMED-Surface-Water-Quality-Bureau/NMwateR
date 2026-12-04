@@ -13,13 +13,35 @@ contains a combination of grab, LTD, and lake profile data.}
 \item{DU_table}{Quality controlled Stations DU table from Data_Prep function.}
 }
 \value{
-A list of two dataframes. The first contains analyzed stream nutrient
+A list of three dataframes. The first contains analyzed stream nutrient
 data compared to ALU water quality criteria. The second, labeled "Indiv_Res"
-is an intermediate file used for QA/QC purposes.
+is an intermediate file used for QA/QC purposes. \code{TN_Calculation_QC} reports
+TN calculation status and component counts for each AU/station/date.
 }
 \description{
 This function compares stream nutrient data against water quality
 standards and/or thresholds for aquatic life use (ALU). For more information, see the \href{https://www.env.nm.gov/surface-water-quality/calm/}{NMED Consolidated Assessment and Listing Methodology (CALM)} document.
+}
+\details{
+TN and TP medians are calculated by AU, station, parameter, and
+criterion, pooling sample metadata and projects. Each station is assessed
+before selecting the most conservative station conclusion for the AU:
+exceedance with sufficient data, limited-data exceedance, no exceedance with
+sufficient data, then limited-data no exceedance. The intermediate output
+identifies the selected station, median, and that station's sample count;
+TN/TP n_Exceed is always zero or one when a threshold is available. Delta DO
+retains individual-observation counts summed across stations. Site classes
+are assigned once per AU; if supplied classes differ, the class with the
+lowest threshold is used (TN: Steep, Moderate, Flat; TP: Steep,
+Flat-Moderate, High-Volcanic). Metadata differences do not create additional
+medians or nutrient decisions.
+TKN and NO2+NO3 are paired by AU, station, and date, independently of time,
+project metadata, and assessability code. Non-detect reporting limits are
+retained in the sum. One distinct finite result per component is required;
+conflicting same-day results are flagged instead of arbitrarily paired.
+Calculated TN retains the conservative component qualifier (NEITHER, NON,
+then BOTH), with no shared collection time assigned. Missing or invalid
+components are reported in TN_Calculation_QC and do not become TN samples.
 }
 \examples{
 df_Chem_combined <- NMwateR::example_chemistry_processed

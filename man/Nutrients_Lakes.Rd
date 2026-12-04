@@ -13,9 +13,11 @@ contains a combination of grab, LTD, and lake profile data.}
 \item{DU_table}{Quality controlled Stations DU table from Data_Prep function.}
 }
 \value{
-A list of two dataframes. The first contains analyzed lake nutrient
+A list of three dataframes. The first contains analyzed lake nutrient
 data compared to ALU water quality criteria, with one result per AU/designated
 use. The second, labeled "Indiv_Res", retains station-level evidence for QA/QC.
+\code{TN_Calculation_QC} reports TN calculation status and component counts for
+each AU/station/date.
 }
 \description{
 This function compares lake nutrient data against water quality
@@ -30,6 +32,13 @@ Station conclusions are selected by category precedence: \verb{4 or 5}, \verb{3c
 \verb{1 or 2}, \verb{3b}, \verb{3a}, then missing categories. Distinct designated uses are
 retained. Supporting counts and station records remain in the individual
 results rather than being added across stations.
+TKN and NO2+NO3 are paired by AU, station, and date, independently of time,
+project metadata, and assessability code. Non-detect reporting limits are
+retained in the sum. One distinct finite result per component is required;
+conflicting same-day results are flagged instead of arbitrarily paired.
+Calculated TN retains the conservative component qualifier (NEITHER, NON,
+then BOTH), with no shared collection time assigned. Missing or invalid
+components are reported in TN_Calculation_QC and do not become TN samples.
 }
 \examples{
 df_Chem_combined <- NMwateR::example_chemistry_processed

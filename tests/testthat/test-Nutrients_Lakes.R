@@ -132,3 +132,20 @@ test_that("causal enrichment with no response uses the standard full-support lab
   expect_equal(assessed$Assess_DU_Res$Determination, "Fully Supporting")
   expect_equal(assessed$Assess_DU_Res$Use_Category, "2")
 })
+
+test_that("lake TN pairs differing times and missing components remain visible (issue #11)", {
+  input <- lake_concurrence_input()
+  input$chemistry$TIME[input$chemistry$CHR_UID == 1418] <- "12:15:00"
+  result <- Nutrients_Lakes(input$chemistry, input$uses)
+  tn <- subset(result$Nutrients_Lakes_Indiv_Res, CHR_UID == 1415)
+  expect_equal(tn$n_Samples, 2L)
+  expect_equal(tn$n_Exceed, 0)
+  expect_equal(result$TN_Calculation_QC$TN, c(0.15, 0.15))
+  expect_equal(result$TN_Calculation_QC$TN_Status, rep("Calculated", 2))
+  expect_equal(result$Nutrients_Lakes$concurrence_met, "Yes")
+  expect_equal(result$Nutrients_Lakes$Category, "1 or 2")
+  result <- Nutrients_Lakes(subset(input$chemistry, CHR_UID != 1418), input$uses)
+  expect_false(1415 %in% result$Nutrients_Lakes_Indiv_Res$CHR_UID)
+  expect_equal(result$TN_Calculation_QC$TN_Status, rep("Missing NO2+NO3", 2))
+  expect_equal(result$Nutrients_Lakes$concurrence_met, "No")
+})

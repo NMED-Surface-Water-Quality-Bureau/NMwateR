@@ -152,3 +152,104 @@ test_that("projects do not split AU conclusions and equality is not an excursion
   rows <- subset(result$Nutrients_Streams_Indiv_Res, CHR_UID %in% c(1415, 1674))
   expect_equal(rows$n_Exceed, c(0, 0))
 })
+
+test_that("stream TN survives different component times and assessability codes (issue #11)", {
+  input <- stream_nutrient_fixture(samples = 4, tn = 0.8, tp = 0.01, delta = 2)
+  input$chem$TIME[input$chem$CHR_UID == 1418] <- "10:15"
+  input$chem$ASSESSABILITY_QUALIFIER_CODE[input$chem$CHR_UID == 1416] <- "NON"
+  result <- Nutrients_Streams(input$chem, input$du)
+  tn <- subset(result$Nutrients_Streams_Indiv_Res, CHR_UID == 1415)
+  expect_equal(tn$n_Samples, 4L)
+  expect_equal(tn$MEASUREMENT_median, 0.8)
+  expect_equal(tn$n_Exceed, 1)
+  expect_equal(result$TN_Calculation_QC$TN_Status, rep("Calculated", 4))
+  expect_equal(result$Nutrients_Streams$Category, "4 or 5")
+  expect_equal(assessment(Nutrients_Streams_table = result$Nutrients_Streams)$Assess_AU_Res$Overall_Category, "5")
+  result <- Nutrients_Streams(subset(input$chem, CHR_UID != 1416), input$du)
+  expect_false(1415 %in% result$Nutrients_Streams_Indiv_Res$CHR_UID)
+  expect_equal(result$TN_Calculation_QC$TN_Status, rep("Missing TKN", 4))
+})
+
+tn_pairing_input <- function() {
+  data.frame(WATER_ID = "AU1", WATER_NAME = "Test water", PROJECT_NAME = "Survey"
+             , STATION = "Site1", STATION_NAME = "Station 1", DATE = as.Date("2026-07-01")
+             , TIME = c("10:00", "10:15"), SAMPLING_EVENT_TYPE = "RIVER/STREAM-CHEMICAL"
+             , SAMPLE_TYPE = "Surface Water", SAMPLE_FRACTION = "Total"
+             , ACTIVITY_TYPE = "Sample-Routine", CHR_UID = c(1416, 1418)
+             , CHARACTERISTIC_NAME = c("TKN", "NO2+NO3"), MEASUREMENT_num = c(0.2, 0.1)
+             , MEASUREMENT = c("0.2", "0.1"), UNITS = "mgL", LESS_THAN_YN = c("N", "Y")
+             , ASSESSABILITY_QUALIFIER_CODE = c("BOTH", "NON"))
+}
+
+# Exercise the TN calculation through the public stream function.
+tn_stream_result <- function(chemistry) {
+  input <- stream_nutrient_fixture(samples = 1, tn = 0.1, tp = 0.01, delta = 0.5)
+  supporting <- subset(input$chem, !CHR_UID %in% c(1416, 1418))
+  supporting$DATE <- chemistry$DATE[1]
+  supporting$TIME <- rep(chemistry$TIME[1], nrow(supporting))
+  result <- Nutrients_Streams(dplyr::bind_rows(chemistry, supporting), input$du)
+  result$Nutrients_Streams_Indiv_Res <- subset(result$Nutrients_Streams_Indiv_Res, CHR_UID == 1415)
+  result
+}
+
+test_that("TN pairs on AU/station/date despite different times and qualifiers", {
+  result <- tn_stream_result(tn_pairing_input())
+  tn <- result$Nutrients_Streams_Indiv_Res
+  expect_equal(nrow(tn), 1L)
+  expect_equal(tn$CHR_UID, 1415)
+  expect_equal(tn$MEASUREMENT_median, 0.3)
+  expect_equal(tn$ASSESSABILITY_QUALIFIER_CODE, "NON")
+  expect_equal(result$TN_Calculation_QC$TN_Status, "Calculated")
+  expect_equal(result$TN_Calculation_QC$TN, 0.3)
+})
+
+test_that("TN does not borrow components from another AU, station or date", {
+  for (field in c("WATER_ID", "STATION", "DATE")) {
+    input <- tn_pairing_input()
+    input[[field]][2] <- if (field == "DATE") input[[field]][2] + 1 else "Other"
+    result <- tn_stream_result(input)
+    expect_equal(nrow(result$Nutrients_Streams_Indiv_Res), 0L, info = field)
+    expect_setequal(result$TN_Calculation_QC$TN_Status, c("Missing TKN", "Missing NO2+NO3"))
+    expect_true(all(is.na(result$TN_Calculation_QC$TN)))
+  }
+})
+
+test_that("TN flags ambiguous same-day values and deduplicates repeated values", {
+  input <- tn_pairing_input()
+  duplicate <- input[1, ]
+  duplicate$TIME <- "11:00"
+  result <- tn_stream_result(rbind(input, duplicate))
+  expect_equal(nrow(result$Nutrients_Streams_Indiv_Res), 1L)
+  expect_equal(result$TN_Calculation_QC$n_TKN, 1L)
+  duplicate$MEASUREMENT_num <- 0.5
+  result <- tn_stream_result(rbind(input, duplicate))
+  expect_equal(nrow(result$Nutrients_Streams_Indiv_Res), 0L)
+  expect_equal(result$TN_Calculation_QC$TN_Status, "Ambiguous same-day components")
+})
+
+test_that("TN flags missing, invalid and unsupported component results", {
+  for (id in c(1416, 1418)) {
+    input <- tn_pairing_input()
+    result <- tn_stream_result(input[input$CHR_UID == id, ])
+    expect_true(grepl("Missing", result$TN_Calculation_QC$TN_Status))
+    expect_equal(nrow(result$Nutrients_Streams_Indiv_Res), 0L)
+  }
+  input <- tn_pairing_input()
+  input$MEASUREMENT_num[1] <- NA_real_
+  expect_equal(tn_stream_result(input)$TN_Calculation_QC$TN_Status, "Invalid component result")
+  input <- tn_pairing_input()
+  input$UNITS[1] <- "ugL"
+  expect_equal(tn_stream_result(input)$TN_Calculation_QC$TN_Status, "Unsupported component units")
+})
+
+test_that("TN supports typed times and flags events without either component", {
+  input <- tn_pairing_input()
+  input$TIME <- as.difftime(c(10, 11), units = "hours")
+  expect_silent(result <- tn_stream_result(input))
+  expect_equal(result$Nutrients_Streams_Indiv_Res$MEASUREMENT_median, 0.3)
+  tp <- input[1, ]
+  tp$CHR_UID <- 1674
+  result <- tn_stream_result(tp)
+  expect_equal(result$TN_Calculation_QC$TN_Status, "Missing TKN and NO2+NO3")
+  expect_equal(nrow(result$Nutrients_Streams_Indiv_Res), 0L)
+})
