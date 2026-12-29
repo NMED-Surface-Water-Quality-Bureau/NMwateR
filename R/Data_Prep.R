@@ -8,7 +8,7 @@
 #' @param criteria_table Criteria table is output from SQUID. Filters water quality
 #' data to those in the criteria table. Has criteria to compare data against.
 #' @param parameter_table Parameter table is output from SQUID. Filters water quality
-#' data to those in the parameter table.
+#' data to assessed parameters and supporting inputs, including radionuclides.
 #' @param SQUID_RStudio_table RStudio query from SQUID. Entirely grab data from SQUID
 #' projects.
 #' @param SQUID_DU_table Stations DU table from SQUID. Has DU and AU specific water
@@ -267,9 +267,15 @@ Data_Prep <- function(criteria_table
 
   ### QC Dups ####
   # Check for duplicate site/date/parameter - take higher value (per Lynette)
-  df_Chem_v4 <- df_Chem_v3 %>%
+  # Gross_Alpha selects numeric maxima by time for alpha and by day for
+  # radium, and minimum subtractions for duplicate supporting activities.
+  radionuclide <- df_Chem_v3$CHR_UID %in% c(.alpha_components, .radium_ids) |
+    .is_gross_alpha(df_Chem_v3$CHR_UID, df_Chem_v3$CHARACTERISTIC_NAME)
+  df_Chem_v4 <- df_Chem_v3[!radionuclide, ] %>%
     dplyr::group_by(STATION, DATE, CHR_UID) %>%
-    dplyr::slice_max(MEASUREMENT, with_ties = FALSE)
+    dplyr::slice_max(MEASUREMENT, with_ties = FALSE) %>%
+    dplyr::ungroup() %>%
+    dplyr::bind_rows(df_Chem_v3[radionuclide, ])
 
   # cleanup
   rm(df_Chem_v3)
@@ -311,6 +317,8 @@ Data_Prep <- function(criteria_table
     dplyr::filter(CHR_UID %in% nutr_params # nutrients
                   | CHR_UID %in% df_Params_Assess$CHR_UID # parameters to assess
                   | CHR_UID %in% other_params # other parameters for assessment
+                  | CHR_UID %in% c(.alpha_components, .radium_ids)
+                  | .is_gross_alpha(CHR_UID, CHARACTERISTIC_NAME)
     ) %>%
     dplyr::ungroup() %>%
     dplyr::mutate(UNITS = dplyr::case_when((UNITS == "ug/l") ~ "ugL"

@@ -1,29 +1,27 @@
-#' Analysis of adjusted gross alpha against DWS and LW standards
+# Supporting activities used by both preparation and adjustment.
+.uranium_isotopes <- c("198004", "198007", "198005", "198003")
+.alpha_components <- c("1981002", .uranium_isotopes,
+                       "100000", "500000", "300000", "300002", "300001",
+                       "20000", "20001", "20002")
+.radium_ids <- c("1757", "1759")
+
+.is_gross_alpha <- function(id, name) {
+  id %in% c("2337", "3682") | grepl("gross alpha", name, ignore.case = TRUE)
+}
+
+#' Assess adjusted gross alpha and combined radium
 #'
-#' This function adjusts gross alpha and compares the results against water
-#' quality criteria for domestic water supply (DWS) and livestock watering (LW).
-#' For more information, see Tables 3.9 and 3.13 of the
-#' \href{https://www.env.nm.gov/surface-water-quality/wp-content/uploads/sites/18/2025/11/2025-CALM_FINAL_all-appendices-updated.pdf}{2025 NMED CALM}.
+#' @param Chem_table Prepared chemistry from Data_Prep().
+#' @param Criteria_table Formatted criteria from Data_Prep().
+#' @returns AU and designated use summaries for `assessment(Gross_Alpha_table = ...)`.
+#'   The `Sample_Results` attribute contains gross alpha adjustments by event.
+#'   `Uranium_Source` reports total U, isotopes, or none. AV summaries list all
+#'   sources used in the AU. The `Radium_Results` attribute contains paired
+#'   activities and sums in pCi/L.
 #'
-#' @param Chem_table Compiled water chemistry data in the format returned by
-#' Data_Prep, including any supporting radionuclide results. Data_Prep filters
-#' parameters; append supporting results removed during preparation before
-#' calling this function. Results must include STATION, DATE, and TIME.
-#' @param Criteria_table Quality controlled criteria table from Data_Prep function.
-#'
-#' @returns A dataframe of AU/DU gross alpha exceedance summaries, following the
-#' toxics functions. The `Sample_Results` attribute contains the selected gross
-#' alpha results, uranium and other subtractions, and adjusted gross alpha in
-#' pCi/L. Retrieve it with `attr(df_Gross_Alpha, "Sample_Results")`.
-#' Supply the summary to `assessment(Gross_Alpha_table = df_Gross_Alpha)`.
-#' Matching unadjusted gross alpha rows from the DWS/LW toxics inputs are
-#' replaced by these adjusted results during assessment.
-#'
-#' @details Natural uranium and thorium-230 reference standards are preferred.
-#' Within that preference, the highest reported gross alpha result per sampling
-#' event is retained; otherwise the highest available result is retained.
-#' Events are matched on AU, project, station, date, time, sampling event type,
-#' sample type, and fraction, plus activity type and depth when supplied.
+#' @details The highest gross alpha result per AU, station, date and time is
+#' retained across reference standards. Supporting measurements match on AU,
+#' station and date alone.
 #'
 #' Total uranium (CHR_UID 1981002) is subtracted once, using 0.67 pCi/ug for
 #' ug/L and 670 pCi/mg for mg/L; activity results are used directly. If total
@@ -38,12 +36,14 @@
 #' results are retained. Non-detect gross alpha at or above the criterion is
 #' nonassessable; its reporting limit is not reduced by supporting results.
 #'
-#' Sample excursions use a strict greater-than comparison. More than one
-#' excursion indicates an exceedance for any dataset size; the single-sample
-#' Exceed flag follows the existing toxics functions, with Data Insufficient.
-#' At least four assessable samples are needed for Data Sufficient unless more
-#' than one excursion establishes Data Sufficient; Low N Samples. Criteria are
-#' taken from Criteria_table rather than supplied as a hard-coded fallback.
+#' Combined radium uses the highest reported Ra-226 and Ra-228 values on
+#' each AU/station/date, including non-detect limits. Both must be present.
+#' The 30 pCi/L criterion applies to DWS/LW uses listed for both isotopes.
+#' The internal combined identifier is 1757+1759.
+#'
+#' Values strictly above the criterion count as excursions. With fewer than
+#' four assessable samples, any excursion gives 3C and none gives 3B.
+#' With at least four samples, more than one excursion indicates impairment.
 #'
 #' @examples
 #' df_Gross_Alpha <- Gross_Alpha(
@@ -80,9 +80,6 @@ Gross_Alpha <- function(Chem_table
                , paste(missing_cols, collapse = ", ")))
   }
 
-  # Gross Alpha ####
-  RFunctionName <- "Gross_Alpha"
-
   # Filter only relevant criteria; use the canonical gross alpha parameter ID
   df_Crit_v2 <- Criteria_table %>%
     dplyr::filter(CHR_UID == "2337" & Criteria_Type %in% c("DWS", "LW")) %>%
@@ -102,43 +99,32 @@ Gross_Alpha <- function(Chem_table
   df_Crit_v2$Magnitude_Numeric <- as.numeric(as.character(df_Crit_v2$Magnitude_Numeric))
 
   ## Trim chem data ####
-  # IDs follow dev/GA_RADS_NM2023_multi_GA.R. Ra-226 remains in gross alpha.
-  component_ids <- c("1981002", "198004", "198007", "198005", "198003"
-                      , "100000", "500000", "300000", "300002", "300001"
-                      , "20000", "20001", "20002")
+  component_ids <- .alpha_components
   df_Chem_v2 <- Chem_table %>%
     dplyr::mutate(CHR_UID = as.character(CHR_UID)) %>%
-    dplyr::filter(CHR_UID == "2337" | CHR_UID %in% component_ids
-                  | grepl("gross alpha", CHARACTERISTIC_NAME, ignore.case = TRUE)) %>%
+    dplyr::filter(.is_gross_alpha(CHR_UID, CHARACTERISTIC_NAME) |
+                    CHR_UID %in% c(component_ids, .radium_ids)) %>%
     dplyr::mutate(MEASUREMENT_num = suppressWarnings(as.numeric(as.character(MEASUREMENT_num))))
 
-  # Require complete event keys to avoid matching unrelated undated samples
-  for (key in c("STATION", "DATE", "TIME")) {
+  event_cols <- c("WATER_ID", "STATION", "DATE")
+  for (key in event_cols) {
     if (any(is.na(df_Chem_v2[[key]]) | trimws(as.character(df_Chem_v2[[key]])) == "")) {
-      stop(paste("Gross alpha event matching requires nonmissing", key))
+      stop(paste("Radionuclide matching requires nonmissing", key))
     }
   }
-  event_cols <- c("WATER_ID", "PROJECT_NAME", "STATION", "DATE", "TIME"
-                   , "SAMPLING_EVENT_TYPE", "SAMPLE_TYPE", "SAMPLE_FRACTION")
-  event_cols <- c(event_cols, intersect(c("ACTIVITY_TYPE", "RES_DEPTH_HEIGHT")
-                                         , names(df_Chem_v2)))
 
   df_Gross <- df_Chem_v2 %>%
-    dplyr::filter(CHR_UID == "2337"
-                  | grepl("gross alpha", CHARACTERISTIC_NAME, ignore.case = TRUE))
+    dplyr::filter(.is_gross_alpha(CHR_UID, CHARACTERISTIC_NAME))
   if (any(!normalize_units(df_Gross$UNITS) %in% "pcil")) {
     stop("Gross alpha measurements must be reported in pCi/L.")
   }
 
-  # Select one gross alpha reference result per event before joining components
-  df_Gross$Reference_Rank <- ifelse(grepl(
-    "nat(ural)?[ -]*uranium|thorium[ -]*230|th[ -]*230|nat[ -]*u([^a-z]|$)"
-    , df_Gross$CHARACTERISTIC_NAME, ignore.case = TRUE), 1, 2)
+  if (any(is.na(df_Gross$TIME) | trimws(as.character(df_Gross$TIME)) == "")) {
+    stop("Gross alpha event matching requires nonmissing TIME")
+  }
   df_Gross <- df_Gross %>%
-    dplyr::group_by(dplyr::across(dplyr::all_of(event_cols))) %>%
-    dplyr::arrange(Reference_Rank, dplyr::desc(MEASUREMENT_num)
-                   , .by_group = TRUE) %>%
-    dplyr::slice_head(n = 1) %>%
+    dplyr::group_by(WATER_ID, STATION, DATE, TIME) %>%
+    dplyr::slice_max(MEASUREMENT_num, with_ties = FALSE) %>%
     dplyr::ungroup() %>%
     dplyr::mutate(CHR_UID = "2337", UNITS = "pCiL")
 
@@ -152,8 +138,7 @@ Gross_Alpha <- function(Chem_table
   # Reporting limits cannot be treated as measured subtraction activities
   df_Components$Subtraction <- ifelse(
     is.finite(df_Components$MEASUREMENT_num) & !is.na(df_Components$LESS_THAN_YN)
-    & df_Components$LESS_THAN_YN != "Y"
-    , pmax(df_Components$MEASUREMENT_num, 0)
+    , ifelse(df_Components$LESS_THAN_YN == "Y", 0, pmax(df_Components$MEASUREMENT_num, 0))
       * ifelse(component_units == "ugl", 0.67
                , ifelse(component_units == "mgl", 670, 1)), NA_real_)
   df_Components <- df_Components %>%
@@ -169,6 +154,10 @@ Gross_Alpha <- function(Chem_table
     if (!id %in% names(df_Adjusted)) df_Adjusted[[id]] <- NA_real_
   }
   component_value <- function(id) dplyr::coalesce(df_Adjusted[[id]], 0)
+  df_Adjusted$Uranium_Source <- dplyr::case_when(
+    !is.na(df_Adjusted[["1981002"]]) ~ "total U",
+    rowSums(!is.na(df_Adjusted[.uranium_isotopes])) > 0 ~ "isotopes",
+    TRUE ~ "none")
   df_Adjusted$Uranium_pCiL <- dplyr::coalesce(df_Adjusted[["1981002"]]
     , component_value("198004") + component_value("198003")
       + dplyr::coalesce(df_Adjusted[["198005"]], df_Adjusted[["198007"]], 0))
@@ -179,66 +168,73 @@ Gross_Alpha <- function(Chem_table
   df_Adjusted$ADJ_GROSS_ALPHA <- (df_Adjusted$MEASUREMENT_num
     - df_Adjusted$Uranium_pCiL - df_Adjusted$Other_pCiL)
 
-  ## AU Loop ####
-  Unique_AUIDs <- unique(df_Adjusted$WATER_ID) %>% stats::na.omit()
-  result_list <- list()
-  counter <- 0
+  # A reporting limit is conservative for a sum, unlike a subtraction.
+  ra <- df_Chem_v2 %>%
+    dplyr::filter(CHR_UID %in% .radium_ids, is.finite(MEASUREMENT_num))
+  if (any(!normalize_units(ra$UNITS) %in% "pcil")) {
+    stop("Radium measurements must be reported in pCi/L.")
+  }
+  ra <- ra %>%
+    dplyr::group_by(WATER_ID, STATION, DATE, CHR_UID) %>%
+    dplyr::slice_max(MEASUREMENT_num, with_ties = FALSE) %>%
+    dplyr::ungroup()
+  paired <- ra %>%
+    dplyr::filter(CHR_UID == "1757") %>%
+    dplyr::rename(Ra226_pCiL = MEASUREMENT_num, Ra226_LT = LESS_THAN_YN) %>%
+    dplyr::inner_join(ra %>%
+      dplyr::filter(CHR_UID == "1759") %>%
+      dplyr::select(WATER_ID, STATION, DATE, Ra228_pCiL = MEASUREMENT_num,
+                    Ra228_LT = LESS_THAN_YN), by = event_cols) %>%
+    dplyr::mutate(Combined_pCiL = Ra226_pCiL + Ra228_pCiL,
+                  CHR_UID = "1757+1759", CHARACTERISTIC_NAME = "Radium", UNITS = "pCiL")
 
-  for(i in Unique_AUIDs){
-    df_subset <- df_Adjusted %>%
-      dplyr::filter(WATER_ID == i)
+  ra_criteria <- Criteria_table %>%
+    dplyr::filter(CHR_UID %in% .radium_ids, Criteria_Type %in% c("DWS", "LW")) %>%
+    dplyr::group_by(Criteria_Type) %>%
+    dplyr::filter(all(.radium_ids %in% CHR_UID)) %>%
+    dplyr::summarise(Magnitude_Numeric = 30, .groups = "drop")
 
-    # Cycle through designated uses with gross alpha criteria
-    for(j in unique(df_Crit_v2$Criteria_Type)){
-      counter <- counter + 1
-      df_Crit_v3 <- df_Crit_v2 %>%
-        dplyr::filter(Criteria_Type == j)
-      Crit_GA <- df_Crit_v3$Magnitude_Numeric
-      n_Samples <- nrow(df_subset)
+  result <- dplyr::bind_rows(
+    .radionuclide_summary(df_Adjusted, df_Crit_v2, "Gross Alpha, Adjusted"),
+    .radionuclide_summary(paired, ra_criteria, "Radium"))
+  attr(result, "Sample_Results") <- as.data.frame(df_Adjusted)
+  attr(result, "Radium_Results") <- as.data.frame(paired)
+  result
+}
 
-      results <- df_subset %>%
-        dplyr::mutate(FLAG_MRLgrtrCrit = !is.finite(MEASUREMENT_num)
-                        | is.na(LESS_THAN_YN)
-                        | (LESS_THAN_YN == "Y" & MEASUREMENT_num >= Crit_GA)
-                      , bad_samp = dplyr::case_when(
-                        FLAG_MRLgrtrCrit ~ 0
-                        , LESS_THAN_YN == "Y" ~ 0
-                        , ADJ_GROSS_ALPHA > Crit_GA ~ 1
-                        , TRUE ~ 0))
-      n_Samples_assessable_value <- n_Samples - sum(results$FLAG_MRLgrtrCrit)
-      bad_tot <- sum(results$bad_samp)
-
-      # Create results table in the same format as the toxics functions
-      df_results <- df_subset %>%
-        dplyr::select(WATER_ID, WATER_NAME, PROJECT_NAME, SAMPLING_EVENT_TYPE
-                      , SAMPLE_TYPE, SAMPLE_FRACTION, CHR_UID, UNITS) %>%
-        dplyr::distinct() %>%
-        dplyr::mutate(CHARACTERISTIC_NAME = "Adjusted gross alpha"
-                      , DU = j
-                      , R_Script_Name = RFunctionName
-                      , n_Samples = n_Samples
-                      , Criteria_Type = j
-                      , Criteria_value = Crit_GA
-                      , n_Samples_assessable = n_Samples_assessable_value)
-
-      # Apply the no-more-than-one-exceedance method for all sample sizes
-      df_results$Method <- "No more than one exceedance"
-      df_results$Rationale <- ifelse(n_Samples_assessable_value >= 4
-                                     , "Data Sufficient"
-                                     , ifelse(bad_tot > 1
-                                              , "Data Sufficient; Low N Samples"
-                                              , "Data Insufficient"))
-      df_results$Exceed <- ifelse(n_Samples == 1, ifelse(bad_tot == 1, 'Yes', 'No')
-                                  , ifelse(bad_tot > 1, 'Yes', 'No'))
-      df_results$n_Exceed <- bad_tot
-      result_list[[counter]] <- df_results
-    } # END ~ DU for loop
-  } # END ~ AU for loop
-
-  # Combine results from for loop
-  df_Gross_Alpha <- as.data.frame(do.call("rbind", result_list))
-  attr(df_Gross_Alpha, "Sample_Results") <- as.data.frame(df_Adjusted)
-
-  # Export data ####
-  return(df_Gross_Alpha)
-} # END ~ Function
+.radionuclide_summary <- function(samples, criteria, label) {
+  if (!nrow(samples) || !nrow(criteria)) return(data.frame())
+  alpha <- "ADJ_GROSS_ALPHA" %in% names(samples)
+  results <- lapply(seq_len(nrow(criteria)), function(i) {
+    limit <- criteria$Magnitude_Numeric[i]
+    use <- criteria$Criteria_Type[i]
+    if (alpha) {
+      detected <- samples$LESS_THAN_YN != "Y"
+      valid <- is.finite(samples$MEASUREMENT_num) & !is.na(detected) &
+        (detected | samples$MEASUREMENT_num < limit)
+      above <- valid & detected & samples$ADJ_GROSS_ALPHA > limit
+    } else {
+      valid <- is.finite(samples$Combined_pCiL)
+      above <- valid & samples$Combined_pCiL > limit
+    }
+    samples$.valid <- valid
+    samples$.above <- above
+    samples %>%
+      dplyr::group_by(WATER_ID) %>%
+      dplyr::summarise(
+        dplyr::across(c(WATER_NAME, PROJECT_NAME, SAMPLING_EVENT_TYPE, SAMPLE_TYPE,
+                        SAMPLE_FRACTION, CHR_UID, UNITS), dplyr::first),
+        CHARACTERISTIC_NAME = label, DU = use, R_Script_Name = "Gross_Alpha",
+        Criteria_Type = use, Criteria_value = limit,
+        Uranium_Source = if (alpha) paste(sort(unique(Uranium_Source)), collapse = ", ")
+                         else NA_character_,
+        n_Samples = dplyr::n(), n_Samples_assessable = sum(.valid),
+        n_Exceed = sum(.above), .groups = "drop") %>%
+      dplyr::mutate(Method = "No more than one exceedance",
+                    Rationale = ifelse(n_Samples_assessable >= 4, "Data Sufficient",
+                                       "Data Insufficient"),
+                    Exceed = ifelse(n_Exceed > 1 | (n_Samples == 1 & n_Exceed == 1),
+                                    "Yes", "No"))
+  })
+  as.data.frame(dplyr::bind_rows(results))
+}

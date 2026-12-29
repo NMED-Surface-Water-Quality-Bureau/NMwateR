@@ -92,6 +92,9 @@ df_Toxics_WH <- Toxics_WH(Chem_table = df_Chem_combined
 df_Toxics_LW <- Toxics_LW(Chem_table = df_Chem_combined
                           , Criteria_table = df_Criteria)
 
+## Adjusted gross alpha and combined radium
+df_Gross_Alpha <- Gross_Alpha(df_Chem_combined, df_Criteria)
+
 ## Bacteria PCR/SCR ###
 df_Bacteria_PCR_SCR <- Bacteria_PCR_SCR(Chem_table = df_Chem_combined
                                         , DU_table = df_DU_processed)
@@ -141,6 +144,7 @@ assessment_list <- assessment(Conventionals_ALU_table = df_Conv_ALU
                        , Toxics_HH_table = df_Toxics_HH
                        , Toxics_IRR_table = df_Toxics_IRR
                        , Toxics_LW_table = df_Toxics_LW
+                       , Gross_Alpha_table = df_Gross_Alpha
                        , Toxics_WH_table = df_Toxics_WH
                        , Turbidity_ALU_table = df_Turbidity_ALU
                        , Criteria_table = df_Criteria

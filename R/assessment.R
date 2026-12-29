@@ -20,6 +20,9 @@
 #' @param Toxics_LW_table WQ analysis export from Toxics_LW() function.
 #' @param Toxics_WH_table WQ analysis export from Toxics_WH() function.
 #' @param Turbidity_ALU_table WQ analysis export from Turbidity_ALU() function.
+#' @param Gross_Alpha_table Adjusted gross alpha and combined radium from
+#'   Gross_Alpha(). Adjusted rows replace raw gross alpha for matching AUs
+#'   and uses. Uranium_Source is retained for verification.
 #' @param Verified_results_table Optional complete, verified copy of
 #'   `Assess_DU_Res` from a previous run. Supply it without analysis tables for
 #'   the final post-verification run; `Criteria_table` may accompany it.
@@ -73,6 +76,8 @@
 #'   chronic excursion (more than one excursion for single-criterion methods),
 #'   otherwise 3B. Low sample size uses the assessable count when available,
 #'   or the analysis's insufficient-data/low-N rationale.
+#'   Adjusted gross alpha and combined radium with fewer than four assessable
+#'   samples are 3B without excursions and 3C with any excursion.
 #'   Verified category decisions remain authoritative regardless of counts.
 #'   Explicit fully supporting delistings use "Delist for" in generated ROD
 #'   statements; ordinary fully supporting exceptions retain "2 for".
@@ -233,6 +238,10 @@
 #' df_Toxics_LW <- Toxics_LW(Chem_table = df_Chem_combined
 #'                           , Criteria_table = df_Criteria)
 #'
+#' ## Adjusted gross alpha and combined radium
+#' df_Gross_Alpha <- Gross_Alpha(Chem_table = df_Chem_combined
+#'                               , Criteria_table = df_Criteria)
+#'
 #' ## Bacteria PCR/SCR
 #' df_Bacteria_PCR_SCR <- Bacteria_PCR_SCR(Chem_table = df_Chem_combined
 #'                                         , DU_table = df_DU_processed)
@@ -287,6 +296,7 @@
 #'                               , Toxics_LW_table = df_Toxics_LW
 #'                               , Toxics_WH_table = df_Toxics_WH
 #'                               , Turbidity_ALU_table = df_Turbidity_ALU
+#'                               , Gross_Alpha_table = df_Gross_Alpha
 #'                               , Criteria_table = df_Criteria)
 #' df_Assess_Indiv_Res <- assessment_list$Assess_Indiv_Res
 #' df_Assess_DU_Res <- assessment_list$Assess_DU_Res
@@ -328,7 +338,8 @@ assessment <- function(Conventionals_ALU_table = NULL
                        , Cycle = 2028L
                        , Assessment_date = Sys.Date()
                        , Target_TMDL_year = Cycle + 2L
-                       , Criteria_table = NULL){
+                       , Criteria_table = NULL
+                       , Gross_Alpha_table = NULL){
 
   if (!is.numeric(Cycle) || length(Cycle) != 1L || is.na(Cycle) ||
       !is.finite(Cycle) || Cycle < 2000 || Cycle > 9998 ||
@@ -364,7 +375,8 @@ assessment <- function(Conventionals_ALU_table = NULL
     Toxics_IRR_table = Toxics_IRR_table,
     Toxics_LW_table = Toxics_LW_table,
     Toxics_WH_table = Toxics_WH_table,
-    Turbidity_ALU_table = Turbidity_ALU_table)
+    Turbidity_ALU_table = Turbidity_ALU_table,
+    Gross_Alpha_table = Gross_Alpha_table)
 
   if (!is.null(Verified_results_table)) {
     if (any(!vapply(args_list, is.null, logical(1)))) {
@@ -436,6 +448,24 @@ assessment <- function(Conventionals_ALU_table = NULL
     df$Analysis_Source <- sub("_table$", "", nm)
     df
   }), present)
+
+  # Use adjusted gross alpha in place of the raw toxics comparison for the
+  # same AU/use. Keep the other toxics and AUs without an adjusted result.
+  if ("Gross_Alpha_table" %in% names(data_list)) {
+    adjusted_keys <- data_list$Gross_Alpha_table %>%
+      dplyr::filter(CHR_UID == "2337") %>%
+      dplyr::transmute(WATER_ID = as.character(WATER_ID), DU = as.character(DU),
+                       .raw_alpha = TRUE) %>%
+      dplyr::distinct()
+    for (nm in intersect(c("Toxics_DWS_table", "Toxics_LW_table"), names(data_list))) {
+      data_list[[nm]] <- data_list[[nm]] %>%
+        dplyr::mutate(WATER_ID = as.character(WATER_ID), DU = as.character(DU)
+                       , .raw_alpha = .is_gross_alpha(CHR_UID, CHARACTERISTIC_NAME)) %>%
+        dplyr::anti_join(adjusted_keys, by = c("WATER_ID", "DU", ".raw_alpha")) %>%
+        dplyr::select(-.raw_alpha)
+    }
+    data_list <- Filter(function(df) nrow(df) > 0, data_list)
+  }
 
   # Format data ####
   ## Pull out nutrient files ####
@@ -547,6 +577,7 @@ assessment <- function(Conventionals_ALU_table = NULL
   # (or >1 for single-criterion methods) is 5C; below that threshold is 3B.
   df_indiv_results <- df_AnalysisResults_v3 %>%
     dplyr::mutate(.low_n_toxic = grepl("^Toxics_", Analysis_Source) &
+                    !.is_gross_alpha(CHR_UID, CHARACTERISTIC_NAME) &
                     (n_Samples_assessable <= 3 |
                        Rationale %in% c("Data Insufficient", "Data Sufficient; Low N Samples")),
                   .toxic_threshold = n_Exceed_Acute >= 1 | n_Exceed_Chronic > 1 |

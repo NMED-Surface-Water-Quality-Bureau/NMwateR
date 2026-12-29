@@ -247,7 +247,7 @@
 #'
 #' Example dataset of processed chemistry results for water quality analysis.
 #'
-#' @format A data frame with 5,137 rows and 21 columns:
+#' @format A data frame with 5,153 rows and 21 columns:
 #' \describe{
 #'   \item{WATER_ID}{Assessment Unit identifier}
 #'   \item{WATER_NAME}{Assessment Unit name}

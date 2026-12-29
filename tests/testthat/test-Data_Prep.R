@@ -26,6 +26,7 @@ test_that("Expect Correct Outputs", {
   example_DU_processed <- NMwateR::example_DU_processed
 
   # chem test
+  expect_true(all(c("1981002", "1757", "1759", "3682") %in% df_Chem_combined$CHR_UID))
   example_chemistry_processed_num <- sum(example_chemistry_processed$MEASUREMENT_num)
   df_Chem_combined_num <- sum(df_Chem_combined$MEASUREMENT_num)
 
